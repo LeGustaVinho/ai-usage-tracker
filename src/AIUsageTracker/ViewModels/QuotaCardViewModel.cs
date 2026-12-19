@@ -53,7 +53,7 @@ public sealed class QuotaCardViewModel : ObservableObject
         {
             (QuotaProviderType.ClaudeCode, "claude.session") => "claude.weekly",
             (QuotaProviderType.Antigravity, "agy.gemini_session") => "agy.gemini_weekly",
-            (QuotaProviderType.Antigravity, "agy.gemini_argon.session") => "agy.gemini_argon",
+            (QuotaProviderType.Antigravity, "agy.3p.session") => "agy.3p",
             (QuotaProviderType.Antigravity, "agy.gemini_carbon.session") => "agy.gemini_carbon",
             (QuotaProviderType.Codex, "codex.primary") when bar.WindowDuration == TimeSpan.FromHours(5)
                 => "codex.secondary",

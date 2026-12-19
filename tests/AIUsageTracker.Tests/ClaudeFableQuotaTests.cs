@@ -5,8 +5,6 @@ namespace AIUsageTracker.Tests;
 
 public class ClaudeFableQuotaTests
 {
-    private static readonly ClaudeCodeQuotaProvider.SessionDetails EmptySession = new(null, null, null);
-
     [Fact]
     public void ReadsWeeklyFablePercentAndResetFromItsOwnScope()
     {
@@ -23,7 +21,7 @@ public class ClaudeFableQuotaTests
         }
         """;
 
-        var items = ClaudeCodeQuotaProvider.SynthesizeQuotas(new AppSettings(), null, EmptySession, payload, false);
+        var items = ClaudeCodeQuotaProvider.SynthesizeQuotas(new AppSettings(), payload);
 
         var fable = Assert.Single(items, item => item.Id == "claude.fable");
         Assert.True(fable.IsAvailable);
@@ -42,7 +40,7 @@ public class ClaudeFableQuotaTests
                        "percent": 0, "is_active": false }] }
         """;
         var settings = new AppSettings();
-        var items = ClaudeCodeQuotaProvider.SynthesizeQuotas(settings, null, EmptySession, payload, false, usingCachedApi: true);
+        var items = ClaudeCodeQuotaProvider.SynthesizeQuotas(settings, payload, cached: true);
 
         var fable = Assert.Single(items, item => item.Id == "claude.fable");
         Assert.True(fable.IsAvailable);
@@ -51,7 +49,7 @@ public class ClaudeFableQuotaTests
         Assert.Equal("Última cota conhecida", fable.Subtitle);
 
         settings.ShowClaudeFable = false;
-        var hidden = ClaudeCodeQuotaProvider.SynthesizeQuotas(settings, null, EmptySession, payload, false, usingCachedApi: true);
+        var hidden = ClaudeCodeQuotaProvider.SynthesizeQuotas(settings, payload, cached: true);
         Assert.DoesNotContain(hidden, item => item.Id == "claude.fable");
     }
 
@@ -63,7 +61,7 @@ public class ClaudeFableQuotaTests
     [InlineData("""{"limits":[{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable"}},"percent":101}]}""")]
     public void MissingOrInvalidFableQuotaShowsUnavailable(string? payload)
     {
-        var items = ClaudeCodeQuotaProvider.SynthesizeQuotas(new AppSettings(), null, EmptySession, payload, false);
+        var items = ClaudeCodeQuotaProvider.SynthesizeQuotas(new AppSettings(), payload);
 
         var fable = Assert.Single(items, item => item.Id == "claude.fable");
         Assert.False(fable.IsAvailable);

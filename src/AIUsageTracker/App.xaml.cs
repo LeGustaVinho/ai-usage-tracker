@@ -84,7 +84,7 @@ public partial class App : Application
                 _settingsService.Update(updated, notify: false);
             }
 
-            _claudeAuthService = new ClaudeAuthService(_settingsService);
+            _claudeAuthService = new ClaudeAuthService();
             _pollingService = new QuotaPollingService(_settingsService, _claudeAuthService);
             _mainViewModel = new MainViewModel(_settingsService, _pollingService, OpenSettingsWindow, _claudeAuthService);
 
@@ -103,11 +103,11 @@ public partial class App : Application
                 (title, msg, playSound) => _trayIconService.ShowBalloonNotification(title, msg, playSound));
 
             _pollingService.QuotasUpdated += (_, items) => _notificationService.ProcessQuotasUpdate(items);
-            _claudeAuthService.TokenExpiredStateChanged += (_, isExpired) =>
+            _claudeAuthService.LoginRequiredChanged += (_, needsLogin) =>
             {
-                if (isExpired && _settingsService.Current.EnableResetNotifications)
+                if (needsLogin && _settingsService.Current.EnableClaudeCode && _settingsService.Current.NotifyClaudeLoginRequired)
                 {
-                    _notificationService.NotifyClaudeTokenExpired();
+                    _notificationService.NotifyClaudeLoginRequired();
                 }
             };
 
@@ -171,7 +171,7 @@ public partial class App : Application
     private async Task RunCapturePreviewAsync(string pngPath)
     {
         var settings = new SettingsService();
-        var auth = new ClaudeAuthService(settings);
+        var auth = new ClaudeAuthService();
         using var polling = new QuotaPollingService(settings, auth);
         var vm = new MainViewModel(settings, polling, () => { }, auth);
 
@@ -234,7 +234,7 @@ public partial class App : Application
             return;
         }
 
-        _settingsWindow = new SettingsWindow(_settingsService, () => _notificationService?.TriggerTestNotification());
+        _settingsWindow = new SettingsWindow(_settingsService, () => _notificationService?.TriggerTestNotification(), () => _pollingService?.RequestRefresh());
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.Show();
         _settingsWindow.Activate();
@@ -242,7 +242,6 @@ public partial class App : Application
 
     private void ExitApplication()
     {
-        _claudeAuthService?.Dispose();
         _trayIconService?.Dispose();
         _pollingService?.Dispose();
         _trayFlyoutWindow?.ForceClose();

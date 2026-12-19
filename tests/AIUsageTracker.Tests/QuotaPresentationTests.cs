@@ -38,7 +38,7 @@ public class QuotaPresentationTests
             "quotaInfo": { "remainingFraction": 0.6, "resetTime": "{{reset}}" }
         }] } } }
         """;
-        var settings = new AppSettings { ShowAntigravityArgon = false };
+        var settings = new AppSettings();
         var carbon = Assert.Single(AntigravityQuotaProvider.ParseQuotaResponses(status, null, settings));
 
         var bar = new QuotaBarViewModel(carbon, settings);
@@ -155,8 +155,7 @@ public class QuotaPresentationTests
 
     private static QuotaItem[] GetUnavailableIndicators(AppSettings settings)
     {
-        var claude = ClaudeCodeQuotaProvider.SynthesizeQuotas(settings, null,
-            new ClaudeCodeQuotaProvider.SessionDetails(null, null, null), null, false);
+        var claude = ClaudeCodeQuotaProvider.SynthesizeQuotas(settings, null);
         const string status = """
             { "userStatus": { "cascadeModelConfigData": { "clientModelConfigs": [
               { "label": "Gemini 4 Carbon", "disabled": true }

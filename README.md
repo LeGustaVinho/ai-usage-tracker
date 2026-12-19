@@ -39,20 +39,18 @@ Modern AI-assisted development tools like **OpenAI Codex / ChatGPT**, **Anthropi
   - Live monitoring of 5-hour and 7-day windows when the `wham/usage` OAuth API reports them.
   - Automatically identifies current plan tier (`prolite`, `plus`, `pro`, etc.).
   - Precise reset countdown timers (`↻ 6d 14h`).
-  - Fallback parsing of local session JSONL files if the network is unavailable.
+  - Reads the configured model and visible model names from the CLI's `config.toml` and `models_cache.json` under `CODEX_HOME` (default `~/.codex`). Both quota windows can fall back to recent JSONL events.
 - **Anthropic Claude Code**:
-  - Real-time 5-hour session utilization (`claude.session`).
-  - 7-day rolling quota tracking (`claude.weekly`).
-  - Dedicated Opus (`claude.opus`) and Sonnet (`claude.sonnet`) rate-limit windows.
-  - Dedicated **Claude Fable (7d)** quota (`claude.fable`) when the account reports a weekly Fable limit.
-  - Refreshes OAuth tokens automatically and opens an interactive login when the session needs to be reconnected.
+  - Checks `claude auth status --json` and requests the built-in `/usage` command through Claude Code's stream-JSON interface. The CLI manages authentication and renewal. Click **Reconectar** to start `claude auth login` if the CLI reports a signed-out account.
+  - Reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for plan limits and resets. Each `weekly_scoped` model quota, including Fable, uses its own percentage. Versions sharing one reported meter stay together. A weekly-only plan omits the 5-hour card.
+  - Uses the model catalog returned by the same CLI session. With session subtitles enabled, recent local Claude Code session events supply the last model and estimated cost.
+  - On a temporary report failure, the tracker can show a marked in-memory reading for the same account for up to ten minutes, until its reset. Signing out or changing profiles clears it.
 - **Google Antigravity**:
-  - **Gemini (7d)** and **Gemini (5h)** display the shared quota (`gemini-weekly` and `gemini-5h`). The subtitle and tooltip list models whose membership is known, including Gemini 3.8 Flash and Gemini 4 Hydrogen when available.
-  - **Gemini 4 Argon** and **Gemini 4 Carbon** appear under the shared quota or in dedicated cards according to the reported groups. On Google AI Pro, Argon has its own weekly quota. Each reported window has its own balance and reset.
-  - Reads the local LanguageServer quota summary first, then `agy -p "/usage" --output-format json` when CLI fallback is enabled. The CLI catalog is refreshed through `agy models` at most once every five minutes per executable.
-  - When group data is unavailable, the tracker uses the compatible cache if available, then shows the balance reported by the local model. The cycle progress bar requires a reported window.
+  - Uses the local LanguageServer summary first. With CLI fallback enabled, the tracker runs `agy usage --json` and supports the older `agy -p "/usage" --output-format json` command. It reads `agy models` at most once every five minutes per executable.
+  - Models sharing a quota appear together. Gemini and third-party models each have their own shared group when reported. A dedicated Carbon card appears only for a separate quota or an individual model reading.
+  - If group data is unavailable, the tracker checks the compatible cache and then individual model balances. The cycle progress bar requires a reported window.
 
-Fable, Argon, and Carbon have independent visibility settings. For Antigravity models, **Indisponível nesta conta** means the catalog indicated unavailability, while **Cota não reportada** means the tracker could not establish a balance.
+Hover over a quota to see its source. The Codex and Claude Code tooltips also show the CLI catalog when available. The catalog alone never creates a quota. Each shared group has one card with separate usage and reset values for each reported window. Hiding a model leaves the other group members and their shared balance intact.
 
 ---
 
@@ -68,7 +66,7 @@ Fable, Argon, and Carbon have independent visibility settings. For Antigravity m
 
 ### 🔔 Native Audio & Toast Notifications
 - **Sound on Reset / Recovery**: Receive a Windows native notification and system chime when a depleted quota resets or recovers, so you know immediately when you can code again.
-- **Proactive Token Expiry Alerts**: Warns you with audio when an OAuth session needs attention.
+- **Claude login alerts** are optional and off by default. The HUD and tray still show when reconnection is needed.
 
 ---
 
@@ -86,10 +84,8 @@ Fable, Argon, and Carbon have independent visibility settings. For Antigravity m
 
 ---
 
-### 🔒 100% Private, Local & Secure
-- **Zero Telemetry**: No tracking data, usage metrics, or logs are sent to external analytics.
-- **Local Credentials**: Reads existing local tokens from standard paths (`~/.codex/auth.json`, `~/.claude/.credentials.json`, Windows Keyring).
-- **Direct HTTPS**: All API calls are made directly from your machine to official provider endpoints (OpenAI, Anthropic, Google Cloud Code).
+### 🔒 Privacy and sign-in
+The tracker runs locally and has no analytics service. It reads the configured Codex profile to query OpenAI over HTTPS. Claude Code and Antigravity handle their own sign-in and provider connections. See the [security policy](SECURITY.md) for details about credentials, caches, and local reports.
 
 ---
 
@@ -99,13 +95,13 @@ Fable, Argon, and Carbon have independent visibility settings. For Antigravity m
 flowchart TD
     subgraph Providers ["AI Providers & Data Extraction"]
         A1["OpenAI Codex<br/>(~/.codex/auth.json & wham/usage)"]
-        A2["Anthropic Claude Code<br/>(~/.claude/.credentials.json & oauth/usage)"]
+        A2["Anthropic Claude Code<br/>(CLI /usage & model catalog)"]
         A3["Google Antigravity<br/>(LanguageServer RPC / agy CLI / Cache)"]
     end
 
     subgraph Core ["Core Engine & Services"]
         B["QuotaPollingService<br/>(Async Debounced Polling)"]
-        C["ClaudeAuthService<br/>(Token Watcher & Silent Refresh)"]
+        C["ClaudeAuthService<br/>(CLI status & manual login)"]
         D["NotificationService<br/>(Windows Toasts & Audio Chimes)"]
         E["SettingsService<br/>(Persistent JSON & Registry)"]
     end
@@ -139,23 +135,34 @@ flowchart TD
 
 The package targets Windows 10 (build 19041 or later) and Windows 11 on x64. It includes the .NET Desktop Runtime and runs directly from the extracted folder. Sign in to the provider tools you want to monitor with your existing accounts. The Antigravity fallback uses an authenticated `agy` CLI when available.
 
+Claude monitoring requires an authenticated `claude.exe` on `PATH` or in `~/.local/bin`. The tracker checks that the CLI advertises `/usage` as a built-in before sending it. The structured report is experimental and was verified with Claude Code 2.1.296. If a CLI version lacks the report or the plan omits a model limit, that reading is unavailable. The tracker never sends a model prompt to measure usage.
+
 To update, exit from the tray and replace the files with the contents of the new ZIP. Keep the executable at the same path if you use **Start with Windows**. Settings are stored separately in `%APPDATA%\AIUsageTracker\settings.json`.
 
 Each release includes a SHA-256 checksum. To verify a download, run `Get-FileHash -Algorithm SHA256 -LiteralPath <zip-path>` in PowerShell and compare the hash with the published checksum.
 
-### Running from Source
+### Running from source
 
-Building from source requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) on Windows.
-1. Clone this repository:
-   ```bash
-   git clone https://github.com/LeGustaVinho/ai-usage-tracker.git
-   cd ai-usage-tracker
-   ```
-2. Build and run:
-   ```bash
-   dotnet run --project src/AIUsageTracker
-   ```
-   *(Or double-click `run-tracker.bat` in the repository root).*
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) on Windows. From the repository root, run these commands in PowerShell.
+
+```powershell
+dotnet build AIUsageTracker.slnx --configuration Release
+dotnet test AIUsageTracker.slnx --configuration Release --no-build
+Start-Process -FilePath ".\src\AIUsageTracker\bin\Release\net10.0-windows\AIUsageTracker.exe"
+```
+
+The HUD opens and the tray icon appears. Exit the running app from the tray before rebuilding. The `run-tracker.bat` shortcut reuses an existing Release or Debug build, so rebuild after changing source files.
+
+### Upgrading Claude Code monitoring
+
+The tracker now uses the sign-in managed by Claude Code. Existing installations can keep their CLI session. The old automatic login preference is ignored. Scheduled refreshes run without a console window and never start a browser login. Select **Reconectar** to authorize a new session.
+
+| Symptom | What to check |
+| --- | --- |
+| Claude Code shows **desconectado** | Run `claude auth status --json` in the same Windows profile. If `loggedIn` is false, use **Reconectar** or `claude auth login`. |
+| The CLI is unavailable | Check `Get-Command claude.exe` and `claude --version`. Restart the tracker after changing `PATH` or `CLAUDE_CONFIG_DIR`. |
+| The Fable card has no reading | Check the weekly Fable row in `/usage` and the **Mostrar cota semanal do Claude Fable** setting. A model can be listed in the catalog without a separate quota. |
+| The HUD and CLI show different percentages | Compare the same window and check the HUD's used/remaining toggle. Hover over the card to see its source and whether the reading came from cache. |
 
 ### Building a Standalone Executable
 To build the self-contained Windows x64 executable, run this command from the repository root:
@@ -167,13 +174,18 @@ The executable is written to `./dist/publish/AIUsageTracker.exe`.
 
 ---
 
-## 🧪 Testing
+## 🧪 Verifying provider readings
 
-The automated tests cover provider parsing, token expiry, Antigravity quota source selection and cache recovery, reset notifications, and collapsible quota grouping.
+After building Release, run a one-time check without launching another HUD. This uses the enabled providers and visibility settings from your local profile.
 
-```bash
-dotnet test
+```powershell
+$exe = ".\src\AIUsageTracker\bin\Release\net10.0-windows\AIUsageTracker.exe"
+Start-Process -FilePath $exe -ArgumentList "--verify-providers", "providers-verification.json" -WorkingDirectory $PWD.Path -Wait
+Get-Content -Raw .\providers-verification.json | ConvertFrom-Json |
+    Select-Object Id, IsAvailable, IsCached, UsedPercent, RemainingPercent, ResetTime, SourceDetail
 ```
+
+Check `IsAvailable` before interpreting the percentages. `IsCached` identifies a previous reading. A shared card can have separate rows for its 5-hour and 7-day windows. `CliModels` lists catalog entries, while `AssociatedModels` lists members shown together on a card. The report contains private usage data and Git ignores it by default.
 
 ---
 
@@ -199,12 +211,12 @@ Configuration is automatically stored in:
 | `CriticalThresholdPercent` | `85.0` | Percentage used at which the progress bar turns red. |
 | `EnableResetNotifications` | `true` | Enables Windows tray notifications when quotas reset. |
 | `PlaySoundOnNotification` | `true` | Plays a system sound when a notification fires. |
+| `NotifyClaudeLoginRequired` | `false` | Enables the optional Claude sign-in notification. |
 | `ShowClaudeFable` | `true` | Shows the Claude Fable weekly quota card. |
-| `ShowAntigravityArgon` | `true` | Shows Gemini 4 Argon in the shared model list or as a dedicated indicator. |
-| `ShowAntigravityCarbon` | `true` | Shows Gemini 4 Carbon in the shared model list or as a dedicated indicator. |
-| `ShowAntigravityFlash` | `true` | Shows the shared Gemini 5-hour quota. |
+| `ShowAntigravityCarbon` | `true` | Shows Gemini Carbon in the shared model list or as a dedicated indicator. |
+| `ShowAntigravityFlash` | `true` | Shows the shared Gemini 5-hour quota. The saved key preserves preferences from previous versions. |
 | `ShowAntigravityGeminiWeekly` | `true` | Shows the shared Gemini weekly quota. |
-| `EnableAntigravityCliFallback` | `true` | Runs `agy -p "/usage"` when the local Gemini quota summary is unavailable. |
+| `EnableAntigravityCliFallback` | `true` | Runs `agy usage --json` when the local Gemini quota summary is unavailable. |
 
 ---
 
@@ -241,5 +253,5 @@ Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for more informa
 ## 🙏 Acknowledgments
 
 - [OpenAI](https://openai.com/) for Codex / ChatGPT tools.
-- [Anthropic](https://anthropic.com/) for Claude Code CLI and OAuth APIs.
+- [Anthropic](https://anthropic.com/) for Claude Code and its structured usage report.
 - [Google Cloud Code](https://cloud.google.com/code) & Antigravity team for `agy` CLI and model services.

@@ -23,30 +23,34 @@ public sealed class CodexQuotaProvider : IQuotaProvider
 
     public async Task<IReadOnlyList<QuotaItem>> FetchQuotasAsync(AppSettings settings, CancellationToken cancellationToken = default)
     {
-        if (!settings.EnableCodex)
+        if (!settings.EnableCodex || (!settings.ShowCodexPrimary && !settings.ShowCodexSecondary))
         {
-            return Array.Empty<QuotaItem>();
+            return [];
         }
 
+        string home = Path.GetDirectoryName(Path.GetFullPath(settings.GetEffectiveCodexAuthPath()))!;
+        var models = CliModelCatalog.ReadCodex(home);
+
         // 1. Try live OAuth endpoint (wham/usage)
-        var liveItems = await TryFetchFromLiveApiAsync(settings, cancellationToken);
-        if (liveItems.Count > 0)
+        var liveItems = await TryFetchFromLiveApiAsync(settings, models, cancellationToken);
+        if (liveItems != null)
         {
             return liveItems;
         }
 
         // 2. Fallback to latest local Codex session JSONL log
-        var localItems = TryFetchFromLocalSessions(settings);
+        var localItems = TryFetchFromLocalSessions(home, models);
         if (localItems.Count > 0)
         {
-            return localItems;
+            return Filter(localItems, settings);
         }
 
         return new[]
         {
             new QuotaItem
             {
-                Id = "codex.primary",
+                Id = settings.ShowCodexPrimary ? "codex.primary" : "codex.secondary",
+                CliModels = models.Names.Values.ToArray(),
                 Provider = QuotaProviderType.Codex,
                 ProviderBadge = "CODEX",
                 BadgeColorHex = "#10A37F",
@@ -59,14 +63,15 @@ public sealed class CodexQuotaProvider : IQuotaProvider
         };
     }
 
-    private static async Task<IReadOnlyList<QuotaItem>> TryFetchFromLiveApiAsync(AppSettings settings, CancellationToken cancellationToken)
+    private static async Task<IReadOnlyList<QuotaItem>?> TryFetchFromLiveApiAsync(AppSettings settings,
+        CliModelCatalog.CodexModels models, CancellationToken cancellationToken)
     {
         try
         {
             string authPath = settings.GetEffectiveCodexAuthPath();
             if (!File.Exists(authPath))
             {
-                return Array.Empty<QuotaItem>();
+                return null;
             }
 
             string authJson = await File.ReadAllTextAsync(authPath, cancellationToken);
@@ -75,13 +80,13 @@ public sealed class CodexQuotaProvider : IQuotaProvider
             if (!authDoc.RootElement.TryGetProperty("tokens", out JsonElement tokensEl) ||
                 !tokensEl.TryGetProperty("access_token", out JsonElement accessTokenEl))
             {
-                return Array.Empty<QuotaItem>();
+                return null;
             }
 
             string? accessToken = accessTokenEl.GetString();
             if (string.IsNullOrWhiteSpace(accessToken))
             {
-                return Array.Empty<QuotaItem>();
+                return null;
             }
 
             string? accountId = tokensEl.TryGetProperty("account_id", out JsonElement accEl)
@@ -99,225 +104,142 @@ public sealed class CodexQuotaProvider : IQuotaProvider
             using HttpResponseMessage response = await Http.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                return Array.Empty<QuotaItem>();
+                return null;
             }
 
             string body = await response.Content.ReadAsStringAsync(cancellationToken);
             using JsonDocument doc = JsonDocument.Parse(body);
             JsonElement root = doc.RootElement;
 
-            string planType = root.TryGetProperty("plan_type", out JsonElement planEl) && planEl.ValueKind == JsonValueKind.String
-                ? planEl.GetString() ?? "chatgpt"
-                : "chatgpt";
-
-            int resetCredits = 0;
-            if (root.TryGetProperty("rate_limit_reset_credits", out JsonElement rcEl) &&
-                rcEl.ValueKind == JsonValueKind.Object &&
-                rcEl.TryGetProperty("available_count", out JsonElement availCountEl) &&
-                availCountEl.TryGetInt32(out int parsedCount))
-            {
-                resetCredits = parsedCount;
-            }
-
-            var results = new List<QuotaItem>();
-
-            if (root.TryGetProperty("rate_limit", out JsonElement rlEl) && rlEl.ValueKind == JsonValueKind.Object)
-            {
-                if (settings.ShowCodexPrimary &&
-                    rlEl.TryGetProperty("primary_window", out JsonElement pwEl) &&
-                    pwEl.ValueKind == JsonValueKind.Object)
-                {
-                    results.Add(ParseWhamWindow(
-                        pwEl,
-                        id: "codex.primary",
-                        defaultLabel: "ChatGPT / Codex",
-                        planType: planType,
-                        resetCredits: resetCredits,
-                        sortOrder: 10));
-                }
-
-                if (settings.ShowCodexSecondary &&
-                    rlEl.TryGetProperty("secondary_window", out JsonElement swEl) &&
-                    swEl.ValueKind == JsonValueKind.Object)
-                {
-                    results.Add(ParseWhamWindow(
-                        swEl,
-                        id: "codex.secondary",
-                        defaultLabel: "Codex (Janela 2)",
-                        planType: planType,
-                        resetCredits: 0,
-                        sortOrder: 11));
-                }
-            }
-
-            return results;
+            // A valid live response can have only hidden windows. Never replace it with stale sessions.
+            var available = ParseLimits(root, models);
+            return available.Count == 0 ? null : Filter(available, settings);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch
         {
-            return Array.Empty<QuotaItem>();
+            return null;
         }
     }
 
-    private static QuotaItem ParseWhamWindow(
-        JsonElement windowEl,
-        string id,
-        string defaultLabel,
-        string planType,
-        int resetCredits,
-        int sortOrder)
+    private static IReadOnlyList<QuotaItem> Filter(IReadOnlyList<QuotaItem> items, AppSettings settings) =>
+        items.Where(item => item.Id == "codex.primary" ? settings.ShowCodexPrimary : settings.ShowCodexSecondary).ToArray();
+
+    internal static IReadOnlyList<QuotaItem> ParseLimits(JsonElement root,
+        CliModelCatalog.CodexModels models, bool local = false, string? sessionModel = null)
     {
-        double usedPercent = windowEl.TryGetProperty("used_percent", out JsonElement upEl) && upEl.TryGetDouble(out double up)
-            ? up
-            : 0.0;
+        if (root.ValueKind != JsonValueKind.Object) return [];
+        JsonElement limits = root;
+        if (!local && (!root.TryGetProperty("rate_limit", out limits) || limits.ValueKind != JsonValueKind.Object))
+            return [];
+        if (local && root.TryGetProperty("limit_id", out var limitId) &&
+            limitId.ValueKind == JsonValueKind.String && limitId.GetString() != "codex") return [];
 
-        int? windowSeconds = windowEl.TryGetProperty("limit_window_seconds", out JsonElement lwEl) && lwEl.TryGetInt32(out int lw)
-            ? lw
-            : null;
+        string? plan = root.TryGetProperty("plan_type", out var planEl) && planEl.ValueKind == JsonValueKind.String
+            ? planEl.GetString() : null;
+        string? model = models.Display(sessionModel ?? models.Configured);
+        var notes = new List<string>();
+        if (!string.IsNullOrWhiteSpace(plan)) notes.Add($"Plano: {plan}");
+        if (model != null) notes.Add(sessionModel == null ? $"Configurado: {model}" : $"Sessão: {model}");
+        if (local) notes.Add("Cache de sessão local");
+        var items = new List<QuotaItem>();
+        AddWindow("primary", 10);
+        AddWindow("secondary", 11);
+        return items;
 
-        DateTimeOffset? resetTime = null;
-        if (windowEl.TryGetProperty("reset_at", out JsonElement raEl) && raEl.TryGetInt64(out long unixSec) && unixSec > 0)
+        void AddWindow(string key, int order)
         {
-            resetTime = DateTimeOffset.FromUnixTimeSeconds(unixSec);
+            if (!limits.TryGetProperty(local ? key : key + "_window", out var window) ||
+                window.ValueKind != JsonValueKind.Object ||
+                !window.TryGetProperty("used_percent", out var used) || used.ValueKind != JsonValueKind.Number ||
+                !used.TryGetDouble(out double percent) || !double.IsFinite(percent) || percent is < 0 or > 100)
+                return;
+
+            int? seconds = window.TryGetProperty(local ? "window_minutes" : "limit_window_seconds", out var duration) &&
+                duration.ValueKind == JsonValueKind.Number && duration.TryGetInt32(out int size) &&
+                size > 0 && (!local || size <= int.MaxValue / 60) ? size * (local ? 60 : 1) : null;
+            DateTimeOffset? reset = window.TryGetProperty(local ? "resets_at" : "reset_at", out var at) &&
+                at.ValueKind == JsonValueKind.Number && at.TryGetInt64(out long unix) && unix is > 0 and <= 253402300799
+                ? DateTimeOffset.FromUnixTimeSeconds(unix) : null;
+            if (local && reset <= DateTimeOffset.UtcNow) return;
+
+            string subtitle = string.Join(" • ", notes);
+            if (key == "primary" && root.TryGetProperty("rate_limit_reset_credits", out var credits) &&
+                credits.ValueKind == JsonValueKind.Object && credits.TryGetProperty("available_count", out var available) &&
+                available.ValueKind == JsonValueKind.Number && available.TryGetInt32(out int count) && count > 0)
+                subtitle += $" • {count} reset extra";
+
+            string tag = TimeFormatHelper.FormatWindowDuration(seconds);
+            items.Add(new QuotaItem
+            {
+                Id = "codex." + key,
+                Provider = QuotaProviderType.Codex,
+                ProviderBadge = "CODEX",
+                BadgeColorHex = "#10A37F",
+                Title = string.IsNullOrEmpty(tag) ? "ChatGPT / Codex" : $"ChatGPT / Codex ({tag})",
+                UsedPercent = percent,
+                WindowDuration = seconds.HasValue ? TimeSpan.FromSeconds(seconds.Value) : null,
+                AllowWindowDurationInference = false,
+                ResetTime = reset,
+                IsCached = local,
+                Subtitle = subtitle,
+                CliModels = models.Names.Values.ToArray(),
+                SourceDetail = local ? "Codex CLI (JSONL)" : "ChatGPT OAuth API (wham/usage)",
+                SortOrder = order
+            });
         }
-
-        string windowTag = TimeFormatHelper.FormatWindowDuration(windowSeconds);
-        string title = string.IsNullOrEmpty(windowTag)
-            ? defaultLabel
-            : $"{defaultLabel} ({windowTag})";
-
-        string creditsNote = resetCredits > 0 ? $" • {resetCredits} reset extra" : string.Empty;
-        string subtitle = $"Plano: {planType}{creditsNote}";
-
-        return new QuotaItem
-        {
-            Id = id,
-            Provider = QuotaProviderType.Codex,
-            ProviderBadge = "CODEX",
-            BadgeColorHex = "#10A37F",
-            Title = title,
-            UsedPercent = Math.Clamp(usedPercent, 0.0, 100.0),
-            ResetTime = resetTime,
-            WindowDuration = windowSeconds is > 0 ? TimeSpan.FromSeconds(windowSeconds.Value) : TimeSpan.FromDays(7),
-            Subtitle = subtitle,
-            SourceDetail = "ChatGPT OAuth API (wham/usage)",
-            IsAvailable = true,
-            SortOrder = sortOrder
-        };
     }
 
-    private static IReadOnlyList<QuotaItem> TryFetchFromLocalSessions(AppSettings settings)
+    private static IReadOnlyList<QuotaItem> TryFetchFromLocalSessions(string home,
+        CliModelCatalog.CodexModels models)
     {
         try
         {
-            string sessionsDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                ".codex",
-                "sessions");
-
-            if (!Directory.Exists(sessionsDir))
+            var dir = new DirectoryInfo(Path.Combine(home, "sessions"));
+            if (!dir.Exists) return [];
+            foreach (var file in dir.EnumerateFiles("*.jsonl", SearchOption.AllDirectories)
+                         .OrderByDescending(f => f.LastWriteTimeUtc).Take(5))
             {
-                return Array.Empty<QuotaItem>();
-            }
-
-            var latestFiles = new DirectoryInfo(sessionsDir)
-                .EnumerateFiles("*.jsonl", SearchOption.AllDirectories)
-                .OrderByDescending(f => f.LastWriteTimeUtc)
-                .Take(5);
-
-            foreach (FileInfo file in latestFiles)
-            {
-                var parsed = TryParseSessionFile(file.FullName, settings);
-                if (parsed.Count > 0)
+                try
                 {
-                    return parsed;
+                    var parsed = ParseSessionFile(file.FullName, models);
+                    if (parsed.Count > 0) return parsed;
                 }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
         }
-        catch
-        {
-            // Ignore IO errors
-        }
-
-        return Array.Empty<QuotaItem>();
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return [];
     }
 
-    private static IReadOnlyList<QuotaItem> TryParseSessionFile(string filePath, AppSettings settings)
+    private static IReadOnlyList<QuotaItem> ParseSessionFile(string path,
+        CliModelCatalog.CodexModels models)
     {
-        try
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        const int tailBytes = 2 * 1024 * 1024;
+        if (fs.Length > tailBytes) fs.Seek(-tailBytes, SeekOrigin.End);
+        using var reader = new StreamReader(fs);
+        if (fs.Position > 0) reader.ReadLine();
+        string? sessionModel = null;
+        IReadOnlyList<QuotaItem> last = [];
+        while (reader.ReadLine() is { } line)
         {
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var sr = new StreamReader(fs);
-
-            string? lastRateLimitLine = null;
-            string? line;
-            while ((line = sr.ReadLine()) != null)
+            if (!line.Contains("\"rate_limits\"") && !line.Contains("\"turn_context\"")) continue;
+            try
             {
-                if (line.Contains("\"rate_limits\"", StringComparison.Ordinal))
-                {
-                    lastRateLimitLine = line;
-                }
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("payload", out var payload) ||
+                    payload.ValueKind != JsonValueKind.Object) continue;
+                if (root.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.ValueEquals("turn_context") &&
+                    payload.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String)
+                    sessionModel = model.GetString();
+                if (!payload.TryGetProperty("rate_limits", out var limits)) continue;
+                var parsed = ParseLimits(limits, models, local: true, sessionModel);
+                if (parsed.Count > 0) last = parsed;
             }
-
-            if (string.IsNullOrWhiteSpace(lastRateLimitLine))
-            {
-                return Array.Empty<QuotaItem>();
-            }
-
-            using JsonDocument doc = JsonDocument.Parse(lastRateLimitLine);
-            if (!doc.RootElement.TryGetProperty("payload", out JsonElement payloadEl) ||
-                !payloadEl.TryGetProperty("rate_limits", out JsonElement rlEl) ||
-                rlEl.ValueKind != JsonValueKind.Object)
-            {
-                return Array.Empty<QuotaItem>();
-            }
-
-            string planType = rlEl.TryGetProperty("plan_type", out JsonElement ptEl) && ptEl.ValueKind == JsonValueKind.String
-                ? ptEl.GetString() ?? "local"
-                : "local";
-
-            var results = new List<QuotaItem>();
-
-            if (settings.ShowCodexPrimary &&
-                rlEl.TryGetProperty("primary", out JsonElement primEl) &&
-                primEl.ValueKind == JsonValueKind.Object)
-            {
-                double used = primEl.TryGetProperty("used_percent", out JsonElement upEl) && upEl.TryGetDouble(out double u)
-                    ? u
-                    : 0.0;
-
-                int? windowMins = primEl.TryGetProperty("window_minutes", out JsonElement wmEl) && wmEl.TryGetInt32(out int wm)
-                    ? wm
-                    : null;
-
-                DateTimeOffset? resetTime = primEl.TryGetProperty("resets_at", out JsonElement raEl) && raEl.TryGetInt64(out long unix)
-                    ? DateTimeOffset.FromUnixTimeSeconds(unix)
-                    : null;
-
-                string winTag = windowMins.HasValue ? TimeFormatHelper.FormatWindowDuration(windowMins.Value * 60) : string.Empty;
-                string title = string.IsNullOrEmpty(winTag) ? "ChatGPT / Codex" : $"ChatGPT / Codex ({winTag})";
-
-                results.Add(new QuotaItem
-                {
-                    Id = "codex.primary",
-                    Provider = QuotaProviderType.Codex,
-                    ProviderBadge = "CODEX",
-                    BadgeColorHex = "#10A37F",
-                    Title = title,
-                    UsedPercent = Math.Clamp(used, 0.0, 100.0),
-                    ResetTime = resetTime,
-                    WindowDuration = windowMins is > 0 ? TimeSpan.FromMinutes(windowMins.Value) : TimeSpan.FromDays(7),
-                    Subtitle = $"Plano: {planType} (Cache de sessão local)",
-                    SourceDetail = $"Arquivo local: {Path.GetFileName(filePath)}",
-                    IsAvailable = true,
-                    SortOrder = 10
-                });
-            }
-
-            return results;
+            catch (JsonException) { } // A running CLI can still be writing the last event.
         }
-        catch
-        {
-            return Array.Empty<QuotaItem>();
-        }
+        return last;
     }
 }

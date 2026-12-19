@@ -178,6 +178,9 @@ public sealed class QuotaBarViewModel : ObservableObject
         if (item.AssociatedModels is { Length: > 0 })
             sb.AppendLine($"Modelos: {string.Join(", ", item.AssociatedModels)}");
 
+        if (item.CliModels is { Length: > 0 })
+            sb.AppendLine($"Catálogo da CLI: {string.Join(", ", item.CliModels)}");
+
         if (!string.IsNullOrWhiteSpace(item.SourceDetail))
         {
             sb.Append($"Fonte: {item.SourceDetail}");

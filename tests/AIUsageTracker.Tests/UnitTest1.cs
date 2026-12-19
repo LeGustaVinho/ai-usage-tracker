@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Reflection;
 using System.Threading.Tasks;
 using AIUsageTracker.Helpers;
 using AIUsageTracker.Models;
@@ -72,10 +71,11 @@ public class QuotaTrackerTests
         string tempPath = Path.Combine(Path.GetTempPath(), $"ai_tracker_test_{Guid.NewGuid():N}.json");
         try
         {
-            File.WriteAllText(tempPath, """{"WidgetWidth":365}""");
+            File.WriteAllText(tempPath, """{"WidgetWidth":365,"ShowAntigravityFlash":false}""");
             var service = new SettingsService(tempPath);
             Assert.True(service.Current.ShowClaudeFable);
             Assert.True(service.Current.ShowAntigravityCarbon);
+            Assert.False(service.Current.ShowAntigravityGeminiSession);
 
             var modified = service.Current.Clone();
             modified.WidgetWidth = 410.0;
@@ -91,6 +91,7 @@ public class QuotaTrackerTests
             Assert.Equal(55.0, reloaded.Current.WarningThresholdPercent);
             Assert.False(reloaded.Current.ShowClaudeFable);
             Assert.False(reloaded.Current.ShowAntigravityCarbon);
+            Assert.False(reloaded.Current.ShowAntigravityGeminiSession);
         }
         finally
         {
@@ -177,85 +178,6 @@ public class QuotaTrackerTests
     }
 
     [Fact]
-    public void ClaudeAuthService_DetectsExpiredAndValidTokensCorrectly()
-    {
-        string tempCreds = Path.Combine(Path.GetTempPath(), $"claude_test_creds_{Guid.NewGuid():N}.json");
-        try
-        {
-            var settings = new AppSettings
-            {
-                CustomClaudeCredentialsPath = tempCreds
-            };
-
-            // Test 1: Empty token and expired timestamp
-            string expiredJson = @"{""claudeAiOauth"":{""accessToken"":"""",""expiresAt"":0}}";
-            File.WriteAllText(tempCreds, expiredJson);
-            Assert.True(ClaudeAuthService.IsTokenExpiredStatic(settings));
-
-            // Test 2: Past timestamp
-            long pastMs = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeMilliseconds();
-            string pastJson = @$"{{""claudeAiOauth"":{{""accessToken"":""mock_token"",""expiresAt"":{pastMs}}}}}";
-            File.WriteAllText(tempCreds, pastJson);
-            Assert.True(ClaudeAuthService.IsTokenExpiredStatic(settings));
-
-            // Test 3: Valid future token
-            long futureMs = DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeMilliseconds();
-            string validJson = @$"{{""claudeAiOauth"":{{""accessToken"":""mock_token"",""expiresAt"":{futureMs}}}}}";
-            File.WriteAllText(tempCreds, validJson);
-            Assert.False(ClaudeAuthService.IsTokenExpiredStatic(settings));
-        }
-        finally
-        {
-            if (File.Exists(tempCreds)) File.Delete(tempCreds);
-        }
-    }
-
-    [Fact]
-    public void ClaudeAuthService_DetectsTokenExpiringSoonCorrectly()
-    {
-        string tempCreds = Path.Combine(Path.GetTempPath(), $"claude_test_creds_{Guid.NewGuid():N}.json");
-        try
-        {
-            var settings = new AppSettings
-            {
-                CustomClaudeCredentialsPath = tempCreds
-            };
-
-            // Token expiring in 2 minutes
-            long expiringSoonMs = DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeMilliseconds();
-            string expiringSoonJson = @$"{{""claudeAiOauth"":{{""accessToken"":""mock_token"",""expiresAt"":{expiringSoonMs}}}}}";
-            File.WriteAllText(tempCreds, expiringSoonJson);
-
-            // With 5 minutes buffer, it SHOULD flag as expiring soon
-            Assert.True(ClaudeAuthService.IsTokenExpiringSoonStatic(settings, TimeSpan.FromMinutes(5)));
-            // With 1 minute buffer, it should NOT flag yet
-            Assert.False(ClaudeAuthService.IsTokenExpiringSoonStatic(settings, TimeSpan.FromMinutes(1)));
-        }
-        finally
-        {
-            if (File.Exists(tempCreds)) File.Delete(tempCreds);
-        }
-    }
-
-    [Theory]
-    [InlineData("{\"five_hour\":{\"utilization\":42.5}}", true)]
-    [InlineData("{\"seven_day\":{\"utilization\":0}}", true)]
-    [InlineData("""{"limits":[{"kind":"weekly_scoped","scope":{"model":{"id":null,"display_name":"Fable"}},"percent":0,"is_active":false}]}""", true)]
-    [InlineData("""{"limits":[{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable"}},"percent":null}]}""", false)]
-    [InlineData("{\"error\":{\"message\":\"rate limited\"}}", false)]
-    [InlineData("{\"five_hour\":{\"utilization\":null}}", false)]
-    [InlineData("{\"five_hour\":{\"utilization\":101}}", false)]
-    [InlineData("{\"five_hour\":{\"utilization\":\"42\"}}", false)]
-    [InlineData("invalid JSON", false)]
-    public void ClaudeCodeQuotaProvider_OnlyCachesUsableApiResponses(string body, bool expected)
-    {
-        var validator = typeof(ClaudeCodeQuotaProvider).GetMethod(
-            "IsValidUsageApiResponse", BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.NotNull(validator);
-        Assert.Equal(expected, (bool)validator.Invoke(null, new object?[] { body })!);
-    }
-
-    [Fact]
     public void ClaudeCodeQuotaProvider_UsesValidWindowsWhenOtherApiWindowsAreMalformed()
     {
         const string payload = """
@@ -266,8 +188,7 @@ public class QuotaTrackerTests
             """;
 
         var items = ClaudeCodeQuotaProvider.SynthesizeQuotas(
-            new AppSettings { ShowClaudeFable = false }, null,
-            new ClaudeCodeQuotaProvider.SessionDetails(null, null, null), payload, false);
+            new AppSettings { ShowClaudeFable = false }, payload);
 
         Assert.Equal(3, items.Count); // Two basic windows and the valid Sonnet window.
         Assert.Equal(32.5, Assert.Single(items, x => x.Id == "claude.session").UsedPercent);
@@ -283,60 +204,12 @@ public class QuotaTrackerTests
     {
         var settings = new AppSettings { ShowClaudeDedicatedEvenIfEmpty = true, ShowClaudeFable = false };
         var items = ClaudeCodeQuotaProvider.SynthesizeQuotas(
-            settings, null, new ClaudeCodeQuotaProvider.SessionDetails(null, null, null),
-            "{\"five_hour\":{\"utilization\":55}}", false);
+            settings, "{\"five_hour\":{\"utilization\":55}}");
 
         Assert.Equal(4, items.Count);
         Assert.False(Assert.Single(items, x => x.Id == "claude.opus").IsAvailable);
         Assert.False(Assert.Single(items, x => x.Id == "claude.sonnet").IsAvailable);
         Assert.Equal(55, Assert.Single(items, x => x.Id == "claude.session").UsedPercent);
-    }
-
-    [Fact]
-    public void ClaudeAuthService_MissingOrMalformedAccessTokenNeedsRefresh()
-    {
-        string tempCreds = Path.Combine(Path.GetTempPath(), $"claude_missing_token_{Guid.NewGuid():N}.json");
-        var settings = new AppSettings { CustomClaudeCredentialsPath = tempCreds };
-        try
-        {
-            long future = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeMilliseconds();
-            File.WriteAllText(tempCreds, $"{{\"claudeAiOauth\":{{\"expiresAt\":{future},\"refreshToken\":\"refresh\"}}}}");
-            Assert.True(ClaudeAuthService.IsTokenExpiringSoonStatic(settings, TimeSpan.FromMinutes(5)));
-
-            File.WriteAllText(tempCreds, $"{{\"claudeAiOauth\":{{\"expiresAt\":{future},\"accessToken\":null}}}}");
-            Assert.True(ClaudeAuthService.IsTokenExpiringSoonStatic(settings, TimeSpan.FromMinutes(5)));
-
-            File.WriteAllText(tempCreds, "{\"claudeAiOauth\":{");
-            Assert.True(ClaudeAuthService.IsTokenExpiringSoonStatic(settings, TimeSpan.FromMinutes(5)));
-        }
-        finally
-        {
-            if (File.Exists(tempCreds)) File.Delete(tempCreds);
-        }
-    }
-
-    [Fact]
-    public void ClaudeAuthService_RevokedTokenIsExpiredEvenWithFutureExpiry()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"claude_revoked_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        string creds = Path.Combine(tempDir, ".credentials.json");
-        try
-        {
-            long expiry = DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeMilliseconds();
-            File.WriteAllText(creds, $"{{\"claudeAiOauth\":{{\"accessToken\":\"valid-format\",\"expiresAt\":{expiry}}}}}");
-            var settings = new SettingsService(Path.Combine(tempDir, "settings.json"));
-            var newSettings = settings.Current.Clone();
-            newSettings.CustomClaudeCredentialsPath = creds;
-            settings.Update(newSettings);
-            using var auth = new ClaudeAuthService(settings);
-
-            Assert.False(auth.UpdateTokenExpiredStatus());
-            auth.MarkTokenRejected();
-            Assert.True(auth.UpdateTokenExpiredStatus());
-            Assert.True(auth.IsExpired);
-        }
-        finally { Directory.Delete(tempDir, recursive: true); }
     }
 
     [Fact]
@@ -385,7 +258,7 @@ public class QuotaTrackerTests
 
         var settings = new AppSettings
         {
-            ShowAntigravityFlash = true,
+            ShowAntigravityGeminiSession = true,
             ShowAntigravityGeminiWeekly = true
         };
 

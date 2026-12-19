@@ -119,15 +119,13 @@ public static class TimeFormatHelper
     {
         if (item.Title.Contains("(5h)", StringComparison.OrdinalIgnoreCase) ||
             item.Id.Equals("claude.session", StringComparison.OrdinalIgnoreCase) ||
-            item.Id.Equals("agy.gemini_session", StringComparison.OrdinalIgnoreCase) ||
-            item.Id.StartsWith("agy.gemini_flash", StringComparison.OrdinalIgnoreCase))
+            item.Id.Equals("agy.gemini_session", StringComparison.OrdinalIgnoreCase))
         {
             return TimeSpan.FromHours(5);
         }
 
         if (item.Title.Contains("(7d)", StringComparison.OrdinalIgnoreCase) ||
             item.Id.Contains("weekly", StringComparison.OrdinalIgnoreCase) ||
-            item.Id.Contains("argon", StringComparison.OrdinalIgnoreCase) ||
             item.Id.Contains("opus", StringComparison.OrdinalIgnoreCase) ||
             item.Id.Contains("sonnet", StringComparison.OrdinalIgnoreCase) ||
             item.Id.Contains("gpt_oss", StringComparison.OrdinalIgnoreCase) ||

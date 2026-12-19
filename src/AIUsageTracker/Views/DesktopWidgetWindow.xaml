@@ -133,8 +133,8 @@
                 </StackPanel>
             </Grid>
 
-            <!-- Alert Banner when Claude Token is Expired -->
-            <Border Visibility="{Binding IsClaudeTokenExpired, Converter={StaticResource BoolToVis}}"
+            <!-- Alert when Claude Code reports a signed-out session -->
+            <Border Visibility="{Binding NeedsClaudeLogin, Converter={StaticResource BoolToVis}}"
                     Margin="0,0,0,7"
                     Padding="7,5"
                     Background="#33EF4444"
@@ -150,10 +150,10 @@
                         <TextBlock FontSize="10"
                                    FontWeight="SemiBold"
                                    Foreground="#FCA5A5"
-                                   Text="⚠ Token Claude Code Expirado" />
+                                   Text="⚠ Claude Code desconectado" />
                         <TextBlock FontSize="8.5"
                                    Foreground="#F87171"
-                                   Text="Clique para logar no navegador" />
+                                   Text="{Binding ClaudeLoginHint}" />
                     </StackPanel>
                     <Button Grid.Column="1"
                             Padding="7,2"

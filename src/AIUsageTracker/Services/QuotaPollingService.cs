@@ -21,7 +21,7 @@ public sealed class QuotaPollingService : IDisposable
     private bool _queuedRefreshPending;
     private volatile bool _disposed;
     private readonly CancellationTokenSource _disposeCancellation = new();
-    private readonly EventHandler? _credentialsChangedHandler;
+    private readonly ClaudeCodeQuotaProvider _claudeProvider = new();
     private string _lastProviderConfigSignature;
 
     public IReadOnlyList<QuotaItem> LatestItems { get; private set; } = Array.Empty<QuotaItem>();
@@ -39,7 +39,7 @@ public sealed class QuotaPollingService : IDisposable
         _providers = new IQuotaProvider[]
         {
             new CodexQuotaProvider(),
-            new ClaudeCodeQuotaProvider(_claudeAuthService),
+            _claudeProvider,
             new AntigravityQuotaProvider()
         };
 
@@ -50,12 +50,6 @@ public sealed class QuotaPollingService : IDisposable
         _timer.Tick += (_, _) => RequestRefresh();
 
         _settingsService.SettingsChanged += OnSettingsChanged;
-
-        if (_claudeAuthService != null)
-        {
-            _credentialsChangedHandler = (_, _) => RequestRefresh();
-            _claudeAuthService.CredentialsChanged += _credentialsChangedHandler;
-        }
     }
 
     public void Start()
@@ -125,8 +119,8 @@ public sealed class QuotaPollingService : IDisposable
             s.EnableCodex, s.ShowCodexPrimary, s.ShowCodexSecondary, s.CustomCodexAuthPath,
             s.EnableClaudeCode, s.ShowClaudeSession5h, s.ShowClaudeWeekly7d, s.ShowClaudeOpus,
             s.ShowClaudeSonnet, s.ShowClaudeFable, s.ShowClaudeDedicatedEvenIfEmpty, s.ShowClaudeSessionCostSubtitle, s.CustomClaudeCredentialsPath,
-            s.EnableAntigravity, s.GroupAntigravityEffortLevels, s.ShowAntigravityArgon, s.ShowAntigravityCarbon,
-            s.ShowAntigravityFlash, s.ShowAntigravityGeminiWeekly, s.ShowAntigravityClaudeOpus, s.ShowAntigravityClaudeSonnet, s.ShowAntigravityGptOss,
+            s.EnableAntigravity, s.GroupAntigravityEffortLevels, s.ShowAntigravityCarbon,
+            s.ShowAntigravityGeminiSession, s.ShowAntigravityGeminiWeekly, s.ShowAntigravityClaudeOpus, s.ShowAntigravityClaudeSonnet, s.ShowAntigravityGptOss,
             s.EnableAntigravityCliFallback, s.CustomAgyCliPath);
     }
 
@@ -146,8 +140,6 @@ public sealed class QuotaPollingService : IDisposable
                 RefreshStateChanged?.Invoke(this, true);
                 AppSettings snapshot = _settingsService.Current;
 
-                if (_claudeAuthService != null && snapshot.EnableClaudeCode)
-                    _claudeAuthService.UpdateTokenExpiredStatus();
                 Task<IReadOnlyList<QuotaItem>>[] tasks = _providers
                     .Select(p => Task.Run(() => FetchProviderSafeAsync(p, snapshot, token), token))
                     .ToArray();
@@ -166,9 +158,8 @@ public sealed class QuotaPollingService : IDisposable
                     QuotasUpdated?.Invoke(this, combined);
                 else if (!_timer.Dispatcher.HasShutdownStarted)
                     await _timer.Dispatcher.InvokeAsync(() => { if (!_disposed) QuotasUpdated?.Invoke(this, combined); });
-                if (_claudeAuthService != null && snapshot.EnableClaudeCode &&
-                    snapshot.AutoPromptClaudeLoginOnExpiration && _claudeAuthService.UpdateTokenExpiredStatus())
-                    _claudeAuthService.TryAutoLogin(force: false);
+                if (!_disposed && snapshot.EnableClaudeCode)
+                    _claudeAuthService?.Update(_claudeProvider.Status);
             }
 
             return LatestItems;
@@ -199,8 +190,6 @@ public sealed class QuotaPollingService : IDisposable
         _disposeCancellation.Cancel();
         _timer.Stop();
         _settingsService.SettingsChanged -= OnSettingsChanged;
-        if (_claudeAuthService != null && _credentialsChangedHandler != null)
-            _claudeAuthService.CredentialsChanged -= _credentialsChangedHandler;
         // An async refresh may still be releasing the semaphore.
     }
 }

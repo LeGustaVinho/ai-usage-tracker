@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace AIUsageTracker.Models;
 
@@ -48,15 +49,15 @@ public sealed class AppSettings
     public bool ShowClaudeFable { get; set; } = true;
     public bool ShowClaudeDedicatedEvenIfEmpty { get; set; } = false;
     public bool ShowClaudeSessionCostSubtitle { get; set; } = true;
-    public bool AutoPromptClaudeLoginOnExpiration { get; set; } = true;
+    public bool NotifyClaudeLoginRequired { get; set; } = false;
     public string CustomClaudeCredentialsPath { get; set; } = string.Empty;
 
     // Gemini / Antigravity
     public bool EnableAntigravity { get; set; } = true;
     public bool GroupAntigravityEffortLevels { get; set; } = true;
-    public bool ShowAntigravityArgon { get; set; } = true;
     public bool ShowAntigravityCarbon { get; set; } = true;
-    public bool ShowAntigravityFlash { get; set; } = true;
+    [JsonPropertyName("ShowAntigravityFlash")]
+    public bool ShowAntigravityGeminiSession { get; set; } = true;
     public bool ShowAntigravityGeminiWeekly { get; set; } = true;
     public bool ShowAntigravityClaudeOpus { get; set; } = true;
     public bool ShowAntigravityClaudeSonnet { get; set; } = true;
@@ -84,20 +85,22 @@ public sealed class AppSettings
         {
             return Environment.ExpandEnvironmentVariables(CustomCodexAuthPath);
         }
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex", "auth.json");
+        string? home = Environment.GetEnvironmentVariable("CODEX_HOME");
+        if (string.IsNullOrWhiteSpace(home))
+            home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+        return Path.Combine(home, "auth.json");
     }
 
-    public string GetEffectiveClaudeCredentialsPath()
+    public string GetClaudeConfigDirectory()
     {
+        // Older settings stored a file path. Only the parent directory is passed to Claude Code.
         if (!string.IsNullOrWhiteSpace(CustomClaudeCredentialsPath))
-        {
-            return Environment.ExpandEnvironmentVariables(CustomClaudeCredentialsPath);
-        }
-        string? configDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-        if (!string.IsNullOrWhiteSpace(configDir))
-            return Path.Combine(Environment.ExpandEnvironmentVariables(configDir), ".credentials.json");
+            return Path.GetDirectoryName(Path.GetFullPath(Environment.ExpandEnvironmentVariables(CustomClaudeCredentialsPath)))!;
 
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", ".credentials.json");
+        string? configDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        return string.IsNullOrWhiteSpace(configDir)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude")
+            : Path.GetFullPath(Environment.ExpandEnvironmentVariables(configDir));
     }
 
     public AppSettings Clone()

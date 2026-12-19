@@ -13,25 +13,24 @@ internal static partial class AntigravityQuotaParser
     internal const string SharedWeeklyId = "agy.gemini_weekly";
     internal const string LocalSummary = "Antigravity RetrieveUserQuotaSummary (local)";
     internal const string LocalStatus = "Antigravity language_server Connect-RPC (GetUserStatus)";
-    internal const string CliSource = "Antigravity CLI (agy /usage)";
+    internal const string CliSource = "Antigravity CLI (agy usage)";
 
     internal sealed record Family(string Id, string Name, string Badge, string Color, int Order);
     internal static readonly Family Shared = new("agy.gemini", "Gemini", "GEMINI", "#06B6D4", 31);
-    internal static readonly Family Flash = new("agy.gemini_flash", "Gemini 3.8 Flash", "GEMINI", "#06B6D4", 31);
-    internal static readonly Family Hydrogen = new("agy.gemini_hydrogen", "Gemini 4 Hydrogen", "GEMINI", "#06B6D4", 32);
-    internal static readonly Family Argon = new("agy.gemini_argon", "Gemini 4 Argon", "ARGON", "#3B82F6", 30);
-    internal static readonly Family Carbon = new("agy.gemini_carbon", "Gemini 4 Carbon", "CARBON", "#3B82F6", 36);
-    private static readonly Family OrchestratorArgon = new("agy.orchestrator_argon", "Orchestrator (Argon)", "AGY", "#3B82F6", 39);
+    internal static readonly Family Hydrogen = new("agy.gemini_hydrogen", "Gemini Hydrogen", "GEMINI", "#06B6D4", 32);
+    internal static readonly Family Carbon = new("agy.gemini_carbon", "Gemini Carbon", "CARBON", "#3B82F6", 36);
     private static readonly Family OrchestratorCarbon = new("agy.orchestrator_carbon", "Orchestrator (Carbon)", "AGY", "#3B82F6", 39);
-    internal static readonly Family Opus = new("agy.claude_opus", "Claude Opus 5.5 (AGY)", "AGY", "#A855F7", 33);
-    internal static readonly Family Sonnet = new("agy.claude_sonnet", "Claude Sonnet 5.5 (AGY)", "AGY", "#8B5CF6", 34);
-    internal static readonly Family Gpt = new("agy.gpt_oss", "GPT-OSS 120B (AGY)", "AGY", "#64748B", 35);
-    private static readonly Family ThirdParty = new("agy.3p", "Claude and GPT models", "AGY", "#64748B", 33);
+    internal static readonly Family Opus = new("agy.claude_opus", "Claude Opus", "AGY", "#A855F7", 33);
+    internal static readonly Family Sonnet = new("agy.claude_sonnet", "Claude Sonnet", "AGY", "#8B5CF6", 34);
+    internal static readonly Family Gpt = new("agy.gpt_oss", "GPT-OSS", "AGY", "#64748B", 35);
+    internal static readonly Family ThirdParty = new("agy.3p", "Modelos de terceiros", "AGY", "#64748B", 33);
+
+    private static bool IsGemini(Family family) => family.Id.StartsWith("agy.gemini_", StringComparison.Ordinal);
+    private static bool IsOrchestrator(Family family) => family.Id.StartsWith("agy.orchestrator_", StringComparison.Ordinal);
 
     internal sealed record Model(Family Family, string Label, bool Disabled, double? Fraction = null,
         DateTimeOffset? Reset = null, TimeSpan? Window = null);
-    internal sealed record Catalog(IReadOnlyList<Model> Models, bool FromCli = false,
-        string? Account = null, bool IsUltra = false);
+    internal sealed record Catalog(IReadOnlyList<Model> Models, string? Account = null);
     internal sealed record Snapshot(IReadOnlyList<QuotaItem> Groups, Catalog Catalog, string Source)
     {
         internal int GeminiGroupCount => Groups.Count(item => item.IsAvailable && IsGeminiGroup(item.Id));
@@ -39,10 +38,7 @@ internal static partial class AntigravityQuotaParser
 
     private static readonly TimeSpan Weekly = TimeSpan.FromDays(7);
     private static readonly TimeSpan Session = TimeSpan.FromHours(5);
-    private static readonly Family[] GeminiFamilies = [Flash, Hydrogen, Argon, Carbon];
-    private static readonly Family[] GeminiCatalogFamilies = [.. GeminiFamilies, OrchestratorArgon, OrchestratorCarbon];
-
-    [GeneratedRegex(@"\s*\((Low|Medium|High|XHigh|Extra(?: High)?)\)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\s*\((Low|Medium|High|XHigh|Max|None|Extra(?: High)?)\)$", RegexOptions.IgnoreCase)]
     private static partial Regex EffortSuffix();
 
     internal static Snapshot ReadLocal(string? statusJson, string? summaryJson)
@@ -73,9 +69,7 @@ internal static partial class AntigravityQuotaParser
         string? email = String(user, "email")?.Trim().ToLowerInvariant();
         string? account = string.IsNullOrEmpty(email) ? null :
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(email)));
-        var tier = Property(user, "userTier");
-        bool ultra = String(tier, "name")?.StartsWith("Google AI Ultra", StringComparison.OrdinalIgnoreCase) == true;
-        var catalog = new Catalog(models, Account: account, IsUltra: ultra);
+        var catalog = new Catalog(models, account);
         return new Snapshot(ReadGroups(summary?.RootElement ?? default, catalog, LocalSummary), catalog, LocalSummary);
     }
 
@@ -95,7 +89,6 @@ internal static partial class AntigravityQuotaParser
     internal static Catalog ReadCliCatalog(string output)
     {
         var models = new List<Model>();
-        bool hasEntries = false;
         foreach (string line in output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             int separator = line.IndexOf('\t');
@@ -105,23 +98,21 @@ internal static partial class AntigravityQuotaParser
             string label = line[(separator + 1)..].Trim();
             if (id.Any(char.IsWhiteSpace) || label.Length == 0)
                 continue;
-            hasEntries = true;
             if (IdentifyModel(id, label) is { } family && !id.EndsWith("-disabled", StringComparison.OrdinalIgnoreCase))
                 models.Add(new Model(family, label, false));
         }
-        // The Antigravity model catalog offers Orchestrator (Carbon) only on Ultra.
-        return new Catalog(models, FromCli: hasEntries, IsUltra: models.Any(model => model.Family == OrchestratorCarbon));
+        return new Catalog(models);
     }
 
     private static IReadOnlyList<QuotaItem> ReadGroups(JsonElement data, Catalog catalog, string source)
     {
         var wrapped = Property(data, "response");
         var groups = Property(wrapped.ValueKind == JsonValueKind.Object ? wrapped : data, "groups");
-        var parsed = new List<(Family Family, QuotaItem Item, HashSet<string> ExplicitModels)>();
+        var parsed = new List<(Family Family, QuotaItem Item, HashSet<Family> ExplicitModels)>();
         foreach (var group in Entries(groups))
         {
             string? groupName = String(group, "displayName", "name");
-            var explicitModels = ReadGroupModels(group);
+            var explicitModels = ReadGroupModels(group, catalog);
             foreach (var bucket in Entries(Property(group, "buckets")))
             {
                 string? id = String(bucket, "bucketId", "id");
@@ -129,7 +120,7 @@ internal static partial class AntigravityQuotaParser
                 if (family == null)
                     continue;
                 var window = ReadWindowFromId(id) ?? ReadWindow(String(bucket, "window"));
-                if (window == null || (family == ThirdParty && window != Weekly))
+                if (window == null)
                     continue;
 
                 var remaining = Property(bucket, "remaining");
@@ -138,17 +129,13 @@ internal static partial class AntigravityQuotaParser
                     fraction = Property(bucket, "remainingFraction", "remaining_fraction");
                 var reset = ReadReset(bucket) ?? ReadReset(remaining);
                 double? value = Property(bucket, "disabled").ValueKind == JsonValueKind.True ? null : ReadFraction(fraction);
-                if (family == ThirdParty)
-                {
-                    foreach (var model in new[] { Opus, Sonnet, Gpt })
-                        parsed.Add((model, Create(model, model.Id, model.Name, value, reset, window, source,
-                            subtitle: String(bucket, "description")), explicitModels));
-                    continue;
-                }
+                if (family == Carbon)
+                    family = explicitModels.FirstOrDefault(m => m.Id == Carbon.Id)
+                        ?? catalog.Models.FirstOrDefault(m => m.Family.Id == Carbon.Id)?.Family ?? Carbon;
 
                 string quotaId = GroupId(family, window.Value);
                 string title = GroupTitle(family, window.Value);
-                var modelEntries = catalog.Models.Where(model => model.Family == family).ToArray();
+                var modelEntries = catalog.Models.Where(model => model.Family.Id == family.Id).ToArray();
                 bool unavailable = modelEntries.Length > 0 && modelEntries.All(model => model.Disabled);
                 var item = Create(family, quotaId, title, value, reset, window, source,
                     unavailable ? "Indisponível nesta conta" : null, String(bucket, "description"));
@@ -156,66 +143,65 @@ internal static partial class AntigravityQuotaParser
             }
         }
 
-        var dedicated = parsed.Where(row => row.Family == Argon || row.Family == Carbon)
-            .Select(row => row.Family).ToHashSet();
-        var shared = parsed.Where(row => row.Family == Shared && row.Item.IsAvailable).Select(row => row.Item).ToArray();
+        bool hasDedicatedCarbon = parsed.Any(row => row.Family.Id == Carbon.Id);
+        var available = catalog.Models.Where(model => !model.Disabled).Select(model => model.Family).Distinct().ToArray();
         return parsed.GroupBy(row => row.Item.Id, StringComparer.Ordinal)
             .Select(rows => rows.OrderByDescending(row => row.Item.IsAvailable).First())
-            .Select(row => row.Item with
+            .Select(row =>
             {
-                AssociatedModels = row.Family == Shared
-                    ? GeminiCatalogFamilies.Where(family => !dedicated.Contains(family) &&
-                        (row.ExplicitModels.Contains(family.Name) && CanUseExplicitMembership(catalog, family) ||
-                         IsKnownSharedModel(catalog, family, shared)))
-                        .Select(family => family.Name).ToArray()
-                    : row.Family == Argon || row.Family == Carbon
-                        ? [.. catalog.Models.Where(model => !model.Disabled &&
-                                model.Family == (row.Family == Argon ? OrchestratorArgon : OrchestratorCarbon) &&
-                                MatchesReading(model, row.Item))
-                            .Select(model => model.Family.Name).Distinct()]
-                        : null
-            })
-            .ToArray();
-    }
+                // /usage describes membership. The model catalog may be from a different refresh.
+                bool explicitMembership = row.ExplicitModels.Count > 0;
+                IEnumerable<Family> members = explicitMembership ? row.ExplicitModels : available;
+                string[]? names = null;
+                if (row.Family == Shared)
+                {
+                    names = members.Where(m => (IsGemini(m) && (m.Id != Carbon.Id || !hasDedicatedCarbon)) ||
+                            (explicitMembership && IsOrchestrator(m)))
+                        .OrderBy(m => m.Id switch { "agy.gemini_neon" => 0, "agy.gemini_carbon" => 1,
+                            _ => IsOrchestrator(m) ? 3 : 2 })
+                        .Select(m => m.Name).Distinct().ToArray();
+                }
+                else if (row.Family == ThirdParty)
+                {
+                    names = members.Where(m => !IsGemini(m) && !IsOrchestrator(m))
+                        .Select(m => m.Name).Distinct().ToArray();
+                }
+                else if (row.Family.Id == Carbon.Id && (row.ExplicitModels.Contains(OrchestratorCarbon) ||
+                    catalog.Models.Any(model => !model.Disabled && model.Family == OrchestratorCarbon && MatchesReading(model, row.Item))))
+                    names = [OrchestratorCarbon.Name];
 
-    private static bool CanUseExplicitMembership(Catalog catalog, Family family) =>
-        catalog.Models.Any(model => model.Family == family && !model.Disabled) ||
-        (!catalog.FromCli && !catalog.Models.Any(model => model.Family == family));
-
-    private static bool IsKnownSharedModel(Catalog catalog, Family family, IReadOnlyList<QuotaItem> shared)
-    {
-        var active = catalog.Models.Where(model => model.Family == family && !model.Disabled).ToArray();
-        if (active.Length == 0)
-            return false;
-        if (family == Flash || family == Hydrogen || (family == Argon && catalog.IsUltra))
-            return true;
-        // On Ultra, Carbon can appear in the shared summary without an explicit member list.
-        return ((family == Carbon && catalog.IsUltra) || family == OrchestratorCarbon || family == OrchestratorArgon) &&
-            active.All(model => shared.Any(item => MatchesReading(model, item)));
+                return row.Item with { AssociatedModels = names };
+            }).ToArray();
     }
 
     private static bool MatchesReading(Model model, QuotaItem item) =>
         item.IsAvailable && model.Reset.HasValue && model.Reset == item.ResetTime &&
         model.Fraction is > 0 and < 1 && Math.Abs((1 - model.Fraction.Value) * 100 - item.UsedPercent) < 0.000001;
 
-    private static HashSet<string> ReadGroupModels(JsonElement group)
+    private static HashSet<Family> ReadGroupModels(JsonElement group, Catalog catalog)
     {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var models = new HashSet<Family>();
         foreach (var entry in Entries(Property(group, "models", "modelIds", "model_ids")))
         {
             string? id = entry.ValueKind == JsonValueKind.String ? entry.GetString() : String(entry, "id", "modelId");
-            string? label = String(entry, "displayName", "name", "label");
-            if (IdentifyModel(id, label) is { } family)
-                names.Add(family.Name);
+            string? label = entry.ValueKind == JsonValueKind.String ? id : String(entry, "displayName", "name", "label");
+            if (IdentifyModel(id, label) is not { } family) continue;
+            // The catalog has the current display name for raw model IDs.
+            if ((label == null || label == id && !label.Contains(' ')) && IsGemini(family))
+                family = catalog.Models.FirstOrDefault(m => m.Family.Id == family.Id)?.Family ?? family;
+            models.Add(family);
         }
         const string prefix = "Models within this group:";
         if (String(group, "description") is { } description && description.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
             foreach (string label in description[prefix.Length..].Split(',', StringSplitOptions.TrimEntries))
-                if (IdentifyModel(null, label) is { } family)
-                    names.Add(family.Name);
+            {
+                if (IdentifyModel(null, label) is not { } family) continue;
+                if (IsGemini(family)) models.RemoveWhere(m => m.Id == family.Id);
+                models.Add(family);
+            }
         }
-        return names;
+        return models;
     }
 
     internal static IEnumerable<QuotaItem> ReadModelBalances(Catalog catalog, AppSettings settings, bool gemini)
@@ -223,8 +209,7 @@ internal static partial class AntigravityQuotaParser
         foreach (var family in catalog.Models.Where(model => !model.Disabled && model.Fraction.HasValue)
                      .GroupBy(model => model.Family))
         {
-            if (family.Key == OrchestratorArgon || family.Key == OrchestratorCarbon ||
-                GeminiFamilies.Contains(family.Key) != gemini)
+            if (IsOrchestrator(family.Key) || gemini != IsGemini(family.Key))
                 continue;
             bool groupEfforts = settings.GroupAntigravityEffortLevels;
             var readings = groupEfforts && gemini
@@ -238,7 +223,7 @@ internal static partial class AntigravityQuotaParser
                 if (!groupEfforts || readings.Length > 1)
                     id += "." + model.Label.ToLowerInvariant().Replace(' ', '-');
                 yield return Create(model.Family, id, label, model.Fraction, model.Reset,
-                    model.Window ?? (gemini ? null : Weekly), LocalStatus,
+                    model.Window, LocalStatus,
                     subtitle: gemini ? "Saldo informado pelo modelo" : null);
             }
         }
@@ -246,15 +231,12 @@ internal static partial class AntigravityQuotaParser
 
     internal static IEnumerable<QuotaItem> ModelPlaceholders(IReadOnlyList<QuotaItem> items, Catalog catalog, string? source)
     {
-        foreach (var family in GeminiFamilies)
+        foreach (var family in catalog.Models.Select(m => m.Family).Where(IsGemini).DistinctBy(f => f.Id))
         {
             if (items.Any(item => IsFamilyItem(item.Id, family) ||
-                item.AssociatedModels?.Contains(family.Name, StringComparer.Ordinal) == true))
+                item.AssociatedModels?.Any(name => IdentifyModel(null, name)?.Id == family.Id) == true))
                 continue;
-            var entries = catalog.Models.Where(model => model.Family == family).ToArray();
-            if (entries.Length == 0 && !catalog.FromCli && family != Argon && family != Carbon)
-                continue;
-            bool unavailable = entries.Length > 0 ? entries.All(model => model.Disabled) : catalog.FromCli;
+            bool unavailable = catalog.Models.Where(model => model.Family.Id == family.Id).All(model => model.Disabled);
             yield return Create(family, family.Id + ".unavailable", family.Name, null, null, null, source,
                 unavailable ? "Indisponível nesta conta" : "Cota não reportada");
         }
@@ -281,7 +263,7 @@ internal static partial class AntigravityQuotaParser
 
     internal static bool IsGeminiGroup(string id) =>
         id is SharedSessionId or SharedWeeklyId ||
-        id == Argon.Id || id == Argon.Id + ".session" || id == Carbon.Id || id == Carbon.Id + ".session";
+        id == Carbon.Id || id == Carbon.Id + ".session";
 
     internal static bool IsFamilyItem(string id, Family family) =>
         id == family.Id || id.StartsWith(family.Id + ".", StringComparison.Ordinal);
@@ -294,8 +276,8 @@ internal static partial class AntigravityQuotaParser
         family.Name + (window == Weekly ? " (7d)" : " (5h)");
 
     private static Family? IdentifyGroup(string? name) =>
-        Is(name, "Gemini Models") ? Shared : Is(name, Argon.Name) ? Argon :
-        Is(name, Carbon.Name) ? Carbon : Is(name, ThirdParty.Name) ? ThirdParty : null;
+        Is(name, "Gemini Models") ? Shared :
+        IdentifyModel(null, name)?.Id == Carbon.Id ? Carbon : Is(name, "Claude and GPT models") ? ThirdParty : null;
 
     private static Family? IdentifyBucket(string id)
     {
@@ -303,8 +285,6 @@ internal static partial class AntigravityQuotaParser
         return key switch
         {
             "gemini-weekly" or "gemini-5h" => Shared,
-            "gemini-argon-wtu-weekly" or "gemini-argon-weekly" or "gemini-argon-5h" or
-                "gemini-4-argon-wtu-weekly" or "gemini-4-argon-weekly" or "gemini-4-argon-5h" => Argon,
             "gemini-carbon-wtu-weekly" or "gemini-carbon-weekly" or "gemini-carbon-5h" or
                 "gemini-4-carbon-wtu-weekly" or "gemini-4-carbon-weekly" or "gemini-4-carbon-5h" => Carbon,
             "3p-weekly" or "3p-5h" => ThirdParty,
@@ -312,24 +292,52 @@ internal static partial class AntigravityQuotaParser
         };
     }
 
-    private static Family? IdentifyModel(string? id, string? label)
+    [GeneratedRegex(@"^Gemini\s+(?:\d+(?:\.\d+)?\s+)?(.+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex GeminiName();
+
+    [GeneratedRegex(@"-(?:low|medium|high|xhigh|none|max|disabled)$", RegexOptions.IgnoreCase)]
+    private static partial Regex EffortId();
+
+    internal static Family? IdentifyModel(string? id, string? label)
     {
         string name = EffortSuffix().Replace(label?.Trim() ?? "", "");
-        if (MatchesModelId(id, "gemini-3.8-flash") || Is(name, Flash.Name)) return Flash;
-        if (MatchesModelId(id, "gemini-4-hydrogen") || Is(name, Hydrogen.Name)) return Hydrogen;
-        if (MatchesModelId(id, "gemini-4-argon") || Is(name, Argon.Name)) return Argon;
-        if (MatchesModelId(id, "gemini-4-carbon") || Is(name, Carbon.Name)) return Carbon;
-        if (Is(name, OrchestratorArgon.Name) || Is(id, "gemini-pro-orchestrator-g1-pro") ||
-            Is(id, "gemini-pro-orchestrator-argon")) return OrchestratorArgon;
-        if (Is(name, OrchestratorCarbon.Name) || Is(id, "gemini-pro-orchestrator")) return OrchestratorCarbon;
-        if (name.StartsWith("Claude Opus ", StringComparison.OrdinalIgnoreCase)) return Opus with { Name = name + " (AGY)" };
-        if (name.StartsWith("Claude Sonnet ", StringComparison.OrdinalIgnoreCase)) return Sonnet with { Name = name + " (AGY)" };
-        if (name.StartsWith("GPT-OSS ", StringComparison.OrdinalIgnoreCase)) return Gpt with { Name = name + " (AGY)" };
+        if (name.Length == 0 || name.Equals(id, StringComparison.OrdinalIgnoreCase) && !name.Contains(' '))
+        {
+            string slug = EffortId().Replace(id ?? "", "").ToLowerInvariant();
+            if (slug.StartsWith("gemini-pro-orchestrator"))
+            {
+                string variant = slug switch
+                {
+                    "gemini-pro-orchestrator" => "Carbon",
+                    "gemini-pro-orchestrator-g1-pro" => "Argon",
+                    _ => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(slug.Split('-').Last())
+                };
+                name = $"Orchestrator ({variant})";
+            }
+            else if (slug.StartsWith("gemini-"))
+                name = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(slug.Replace('-', ' '));
+            else if (slug.StartsWith("claude-"))
+                name = "Claude " + CliModelCatalog.ClaudeName(slug);
+            else if (slug.StartsWith("gpt-oss-"))
+                name = "GPT-OSS " + slug[8..].ToUpperInvariant();
+        }
+
+        if (Is(name, "Gemini 3.8 Flash") || Is(name, "Gemini 4 Argon")) return null;
+        if (GeminiName().Match(name) is { Success: true } gemini)
+        {
+            string key = gemini.Groups[1].Value.ToLowerInvariant().Replace(' ', '_');
+            if (key == "carbon") return Carbon with { Name = name };
+            return new("agy.gemini_" + key, name, "GEMINI", Shared.Color, key == "neon" ? 31 : 32);
+        }
+        if (name.StartsWith("Orchestrator (", StringComparison.OrdinalIgnoreCase) && name.EndsWith(')'))
+            return new("agy.orchestrator_" + name["Orchestrator (".Length..^1].ToLowerInvariant(), name, "AGY", "#3B82F6", 39);
+        if (name.StartsWith("Claude Opus", StringComparison.OrdinalIgnoreCase)) return Opus with { Name = name };
+        if (name.StartsWith("Claude Sonnet", StringComparison.OrdinalIgnoreCase)) return Sonnet with { Name = name };
+        if (name.StartsWith("GPT-OSS", StringComparison.OrdinalIgnoreCase)) return Gpt with { Name = name };
+        if (name.StartsWith("Claude ", StringComparison.OrdinalIgnoreCase) || name.StartsWith("GPT-", StringComparison.OrdinalIgnoreCase))
+            return ThirdParty with { Id = "agy.model." + name.ToLowerInvariant().Replace(' ', '-'), Name = name };
         return null;
     }
-
-    private static bool MatchesModelId(string? value, string id) =>
-        Is(value, id) || value?.StartsWith(id + "-", StringComparison.OrdinalIgnoreCase) == true;
 
     private static bool Is(string? left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 

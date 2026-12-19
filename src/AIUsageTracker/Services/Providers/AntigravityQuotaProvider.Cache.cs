@@ -73,7 +73,7 @@ public sealed partial class AntigravityQuotaProvider
                 (cliPath != null && record.CliPath != null && !cliPath.Equals(record.CliPath, StringComparison.OrdinalIgnoreCase)))
                 return [];
 
-            return record.Items.Where(item => item is { IsAvailable: true })
+            return record.Items.Where(item => item is { IsAvailable: true } && !IsRetiredGeminiQuota(item.Id))
                 .Select(item => record.Version == 0 ? NormalizeLegacy(item) : item)
                 .OfType<QuotaItem>()
                 .DistinctBy(item => item.Id)
@@ -93,6 +93,9 @@ public sealed partial class AntigravityQuotaProvider
                         Subtitle = item.Subtitle == "Saldo informado pelo modelo"
                             ? $"Saldo informado pelo modelo • Última cota conhecida ({timestamp:HH:mm})"
                             : $"Última cota conhecida ({timestamp:HH:mm})",
+                        AssociatedModels = item.AssociatedModels?.Where(name =>
+                            !name.StartsWith("Gemini 3.8 Flash", StringComparison.OrdinalIgnoreCase) &&
+                            !name.StartsWith("Gemini 4 Argon", StringComparison.OrdinalIgnoreCase)).ToArray(),
                         SourceDetail = string.IsNullOrEmpty(item.SourceDetail)
                             ? "Cache do Antigravity" : $"Cache do Antigravity • {item.SourceDetail}"
                     };
@@ -119,27 +122,27 @@ public sealed partial class AntigravityQuotaProvider
 
         bool fromSummary = item.SourceDetail?.Contains("RetrieveUserQuotaSummary", StringComparison.OrdinalIgnoreCase) == true;
         bool fromCli = item.SourceDetail?.StartsWith("Antigravity CLI", StringComparison.OrdinalIgnoreCase) == true;
-        var family = item.Id is SharedSessionId or SharedWeeklyId || IsFamilyItem(item.Id, Flash) ? Flash
-            : IsFamilyItem(item.Id, Argon) ? Argon : IsFamilyItem(item.Id, Carbon) ? Carbon
+        if (item.Id is SharedSessionId or SharedWeeklyId)
+            return fromSummary || fromCli ? item with
+            {
+                WindowDuration = item.Id == SharedWeeklyId ? TimeSpan.FromDays(7) : TimeSpan.FromHours(5),
+                AllowWindowDurationInference = false
+            } : null;
+
+        var family = IsFamilyItem(item.Id, Carbon) ? Carbon
             : item.Id.StartsWith("agy.gemini_4_hydrogen", StringComparison.Ordinal) ? Hydrogen : null;
         if (family == null)
             return item;
 
-        if (fromSummary || fromCli)
+        if ((fromSummary || fromCli) && item.WindowDuration is { } duration &&
+            (duration == TimeSpan.FromDays(7) || duration == TimeSpan.FromHours(5)))
         {
-            var group = family == Flash ? Shared : family;
-            var duration = item.Id == SharedWeeklyId ? TimeSpan.FromDays(7)
-                : family == Flash ? TimeSpan.FromHours(5) : item.WindowDuration;
-            if (duration == TimeSpan.FromDays(7) || duration == TimeSpan.FromHours(5))
+            return item with
             {
-                return item with
-                {
-                    Id = GroupId(group, duration.Value),
-                    Title = GroupTitle(group, duration.Value),
-                    WindowDuration = duration,
-                    AllowWindowDurationInference = false
-                };
-            }
+                Id = GroupId(family, duration),
+                Title = GroupTitle(family, duration),
+                AllowWindowDurationInference = false
+            };
         }
 
         string suffix = item.Id.StartsWith(family.Id + ".", StringComparison.Ordinal) ? item.Id[family.Id.Length..] : "";
@@ -157,6 +160,12 @@ public sealed partial class AntigravityQuotaProvider
             Subtitle = "Saldo informado pelo modelo"
         };
     }
+
+    private static bool IsRetiredGeminiQuota(string id) =>
+        id.StartsWith("agy.gemini_flash", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("agy.gemini_3_8_flash", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("agy.gemini_argon", StringComparison.OrdinalIgnoreCase) ||
+        id.StartsWith("agy.gemini_4_argon", StringComparison.OrdinalIgnoreCase);
 
     internal static void ClearCache()
     {

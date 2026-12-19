@@ -33,6 +33,7 @@ public sealed record QuotaItem
     public string? SourceDetail { get; init; }
     public bool IsAvailable { get; init; } = true;
     public bool IsCached { get; init; }
+    public string[]? CliModels { get; init; }
     public string[]? AssociatedModels { get; init; }
     public string? UnavailableMessage { get; init; }
     public int SortOrder { get; init; }

@@ -32,9 +32,17 @@ Thank you for considering contributing to **AI Usage Tracker**! We welcome bug f
    dotnet run --project src/AIUsageTracker
    ```
 
+## Testing provider changes
+
+Run `dotnet test` on Windows. The environment smoke test can query enabled providers through the locally installed tools. For deterministic parser tests, use synthetic CLI events and fixed timestamps. Cover missing usage, zero consumption, shared windows, and a change of account.
+
+For Claude Code, check that the CLI advertises the built-in `/usage` command before querying it. Keep authentication in the CLI, and use the structured `usage_report.rate_limits.limits` rows to identify shared and scoped windows. A catalog entry alone cannot establish a balance.
+
+Follow the [provider verification steps](README.md#-verifying-provider-readings) for a live check. Exclude account identifiers, local reports, credentials, and real session logs from patches and issue descriptions.
+
 ## Pull Request Guidelines
 
-1. **Branch Naming**: Use descriptive branch names like `feat/support-ollama` or `fix/claude-oauth-retry`.
+1. **Branch Naming**: Use descriptive branch names like `feat/support-ollama` or `fix/claude-usage-report`.
 2. **Coding Standards**:
    - Use nullable reference types and file-scoped namespaces.
    - Follow the existing MVVM pattern and WPF data bindings.

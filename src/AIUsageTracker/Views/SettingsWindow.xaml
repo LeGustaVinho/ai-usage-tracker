@@ -394,8 +394,8 @@
                                           Content="Mostrar custo estimado USD e modelo da sessão no subtítulo"
                                           IsChecked="{Binding Draft.ShowClaudeSessionCostSubtitle}" />
                                 <CheckBox Margin="18,4,0,4"
-                                          Content="Iniciar rotina de login automaticamente ao detectar token expirado"
-                                          IsChecked="{Binding Draft.AutoPromptClaudeLoginOnExpiration}" />
+                                          Content="Avisar quando o Claude Code solicitar login"
+                                          IsChecked="{Binding Draft.NotifyClaudeLoginRequired}" />
 
                                 <Border Margin="18,8,0,4"
                                         Padding="10,8"
@@ -405,17 +405,17 @@
                                         CornerRadius="6">
                                     <StackPanel>
                                         <DockPanel LastChildFill="True">
-                                            <TextBlock Text="Status do Token:" Foreground="#94A3B8" FontSize="11" />
+                                            <TextBlock Text="Claude Code:" Foreground="#94A3B8" FontSize="11" />
                                             <TextBlock Margin="6,0,0,0"
-                                                       Text="{Binding ClaudeTokenStatusText}"
-                                                       Foreground="{Binding ClaudeTokenStatusColorHex}"
+                                                       Text="{Binding ClaudeLoginStatusText}"
+                                                       Foreground="{Binding ClaudeLoginStatusColorHex}"
                                                        FontWeight="SemiBold"
                                                        FontSize="11" />
                                         </DockPanel>
                                         <TextBlock Margin="0,4,0,8"
                                                    FontSize="10"
                                                    Foreground="#64748B"
-                                                   Text="Quando o token expira, clique abaixo para abrir a janela de autorização do Claude Code no navegador." />
+                                                   Text="O Claude Code gerencia o login. Se precisar autorizar de novo, clique em Reconectar para abrir o navegador." />
                                         <Button HorizontalAlignment="Left"
                                                 Padding="12,5"
                                                 Background="#F97316"
@@ -424,7 +424,7 @@
                                                 FontSize="11"
                                                 Cursor="Hand"
                                                 Command="{Binding ReconnectClaudeCommand}"
-                                                Content="🔑 Reconectar Claude Code (Login Interativo)" />
+                                                Content="🔑 Reconectar Claude Code" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -448,25 +448,22 @@
                                           Content="Agrupar níveis de esforço na leitura por modelo"
                                           IsChecked="{Binding Draft.GroupAntigravityEffortLevels}" />
                                 <CheckBox Margin="18,4,0,4"
-                                          Content="Mostrar Gemini 4 Argon"
-                                          IsChecked="{Binding Draft.ShowAntigravityArgon}" />
-                                <CheckBox Margin="18,4,0,4"
-                                          Content="Mostrar Gemini 4 Carbon"
+                                          Content="Mostrar Gemini Carbon"
                                           IsChecked="{Binding Draft.ShowAntigravityCarbon}" />
                                 <CheckBox Margin="18,4,0,4"
                                           Content="Mostrar cota compartilhada Gemini (5h)"
-                                          IsChecked="{Binding Draft.ShowAntigravityFlash}" />
+                                          IsChecked="{Binding Draft.ShowAntigravityGeminiSession}" />
                                 <CheckBox Margin="18,4,0,4"
                                           Content="Mostrar cota compartilhada Gemini (7d)"
                                           IsChecked="{Binding Draft.ShowAntigravityGeminiWeekly}" />
                                 <CheckBox Margin="18,4,0,4"
-                                          Content="Mostrar Claude Opus 5.5 (Cota do Antigravity)"
+                                          Content="Mostrar Claude Opus (Cota do Antigravity)"
                                           IsChecked="{Binding Draft.ShowAntigravityClaudeOpus}" />
                                 <CheckBox Margin="18,4,0,4"
-                                          Content="Mostrar Claude Sonnet 5.5 (Cota do Antigravity)"
+                                          Content="Mostrar Claude Sonnet (Cota do Antigravity)"
                                           IsChecked="{Binding Draft.ShowAntigravityClaudeSonnet}" />
                                 <CheckBox Margin="18,4,0,4"
-                                          Content="Mostrar GPT-OSS 120B (Cota do Antigravity)"
+                                          Content="Mostrar GPT-OSS (Cota do Antigravity)"
                                           IsChecked="{Binding Draft.ShowAntigravityGptOss}" />
                             </StackPanel>
                         </Border>

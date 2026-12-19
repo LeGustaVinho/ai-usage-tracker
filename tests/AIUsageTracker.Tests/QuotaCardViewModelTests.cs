@@ -16,7 +16,7 @@ public class QuotaCardViewModelTests
             Bar("claude.weekly", QuotaProviderType.ClaudeCode),
             Bar("claude.fable", QuotaProviderType.ClaudeCode, TimeSpan.FromDays(7)),
             Bar("agy.gemini_session", QuotaProviderType.Antigravity),
-            Bar("agy.gemini_flash.reported", QuotaProviderType.Antigravity),
+            Bar("agy.gemini_neon.reported", QuotaProviderType.Antigravity),
             Bar("agy.gemini_weekly", QuotaProviderType.Antigravity),
             Bar("agy.gemini_carbon", QuotaProviderType.Antigravity, TimeSpan.FromDays(7)),
             Bar("agy.gemini_carbon.session", QuotaProviderType.Antigravity, TimeSpan.FromHours(5))
@@ -24,7 +24,7 @@ public class QuotaCardViewModelTests
 
         var cards = QuotaCardViewModel.Group(bars, new HashSet<string>());
 
-        Assert.Equal(new[] { "codex.primary", "claude.weekly", "claude.fable", "agy.gemini_flash.reported",
+        Assert.Equal(new[] { "codex.primary", "claude.weekly", "claude.fable", "agy.gemini_neon.reported",
                 "agy.gemini_weekly", "agy.gemini_carbon" },
             cards.Select(card => card.Quota.Id));
         Assert.Same(bars[1], Assert.Single(cards[0].SessionQuotas));

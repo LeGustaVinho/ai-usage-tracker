@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using AIUsageTracker.Helpers;
 using AIUsageTracker.Models;
@@ -47,7 +46,7 @@ public sealed partial class AntigravityQuotaProvider : IQuotaProvider
     {
         _discoverEndpoints = discoverEndpoints;
         _fetchEndpointAsync = fetchEndpointAsync;
-        _runCliAsync = runCliAsync ?? RunCliAsync;
+        _runCliAsync = runCliAsync ?? ((path, args, token) => CliProcess.ReadAsync(path, args, token));
     }
 
     public async Task<IReadOnlyList<QuotaItem>> FetchQuotasAsync(AppSettings settings, CancellationToken cancellationToken = default)
@@ -79,7 +78,7 @@ public sealed partial class AntigravityQuotaProvider : IQuotaProvider
 
         string? cliPath = settings.EnableAntigravityCliFallback ? settings.GetEffectiveAgyCliPath() : null;
         var cli = cliPath == null ? null : await FetchCliAsync(cliPath, _lastLocalAccount, cancellationToken);
-        if (cli is { GeminiGroupCount: > 0 })
+        if (cli?.Groups.Any(item => item.IsAvailable) == true)
         {
             SaveLastKnownQuotas(cli.Groups, cliPath: cliPath);
             return Present(cli.Groups, settings, cli.Catalog, cli.Source);
@@ -164,16 +163,13 @@ public sealed partial class AntigravityQuotaProvider : IQuotaProvider
                 _cachedEndpoint = endpoint;
             }
 
-            bool requestedSharedPresent = (!settings.ShowAntigravityFlash || shared.Contains(SharedSessionId)) &&
+            bool requestedSharedPresent = (!settings.ShowAntigravityGeminiSession || shared.Contains(SharedSessionId)) &&
                 (!settings.ShowAntigravityGeminiWeekly || shared.Contains(SharedWeeklyId));
-            bool AccountModelResolved(Family family, bool enabled) => !enabled ||
-                (snapshot.Catalog.Models.Any(model => model.Family == family && model.Disabled) &&
-                 !snapshot.Catalog.Models.Any(model => model.Family == family && !model.Disabled)) ||
+            bool carbonResolved = !settings.ShowAntigravityCarbon ||
+                !snapshot.Catalog.Models.Any(model => model.Family.Id == Carbon.Id && !model.Disabled) ||
                 snapshot.Groups.Any(item => item.IsAvailable &&
-                    (IsFamilyItem(item.Id, family) || item.AssociatedModels?.Contains(family.Name) == true));
-            return snapshot.GeminiGroupCount > 0 && requestedSharedPresent &&
-                AccountModelResolved(Argon, settings.ShowAntigravityArgon) &&
-                AccountModelResolved(Carbon, settings.ShowAntigravityCarbon);
+                    (IsFamilyItem(item.Id, Carbon) || item.AssociatedModels?.Any(name => IdentifyModel(null, name)?.Id == Carbon.Id) == true));
+            return snapshot.GeminiGroupCount > 0 && requestedSharedPresent && carbonResolved;
         }
     }
 
@@ -221,14 +217,16 @@ public sealed partial class AntigravityQuotaProvider : IQuotaProvider
             if (cached?.Snapshot != null && DateTimeOffset.UtcNow - cached.QuotaAt < TimeSpan.FromSeconds(20))
                 return cached.Snapshot;
 
-            string? output = await _runCliAsync(path, ["-p", "/usage", "--output-format", "json"], cancellationToken);
+            string? output = await _runCliAsync(path, ["usage", "--json"], cancellationToken);
+            // Older releases only support the slash command in print mode.
+            output ??= await _runCliAsync(path, ["-p", "/usage", "--output-format", "json"], cancellationToken);
             var quota = ReadCli(output);
             if (quota.Groups.Count == 0)
                 return null;
 
             var catalog = cached?.Catalog;
             var catalogAt = cached?.CatalogAt ?? DateTimeOffset.MinValue;
-            if (quota.GeminiGroupCount > 0 && DateTimeOffset.UtcNow - catalogAt >= TimeSpan.FromMinutes(5))
+            if (DateTimeOffset.UtcNow - catalogAt >= TimeSpan.FromMinutes(5))
             {
                 string? models = await _runCliAsync(path, ["models"], cancellationToken);
                 catalog = ReadCliCatalog(models ?? "");
@@ -245,53 +243,14 @@ public sealed partial class AntigravityQuotaProvider : IQuotaProvider
         }
     }
 
-    private static async Task<string?> RunCliAsync(string path, string[] arguments, CancellationToken cancellationToken)
-    {
-        var info = new ProcessStartInfo
-        {
-            FileName = path,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        foreach (string argument in arguments)
-            info.ArgumentList.Add(argument);
-
-        using var process = new Process { StartInfo = info };
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(8));
-        try
-        {
-            if (!process.Start())
-                return null;
-            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
-            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(timeout.Token));
-            return process.ExitCode == 0 ? stdout.Result : null;
-        }
-        catch (OperationCanceledException)
-        {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-            catch (System.ComponentModel.Win32Exception) { }
-            cancellationToken.ThrowIfCancellationRequested();
-            return null;
-        }
-        catch (System.ComponentModel.Win32Exception ex)
-        {
-            Debug.WriteLine($"Antigravity CLI failed: {ex.Message}");
-            return null;
-        }
-    }
-
     private static IReadOnlyList<QuotaItem> GetLocalItems(Snapshot snapshot, AppSettings settings)
     {
-        // The local status still supplies provider-specific Claude/GPT rows when needed.
-        var balances = ReadModelBalances(snapshot.Catalog, settings, gemini: false);
+        var items = snapshot.Groups.AsEnumerable();
+        if (!snapshot.Groups.Any(group => IsFamilyItem(group.Id, ThirdParty)))
+            items = items.Concat(ReadModelBalances(snapshot.Catalog, settings, gemini: false));
         if (snapshot.GeminiGroupCount == 0)
-            balances = balances.Concat(ReadModelBalances(snapshot.Catalog, settings, gemini: true));
-        return snapshot.Groups.Where(group => IsGeminiGroup(group.Id)).Concat(balances).ToArray();
+            items = items.Concat(ReadModelBalances(snapshot.Catalog, settings, gemini: true));
+        return items.ToArray();
     }
 
     internal static IReadOnlyList<QuotaItem> ParseQuotaResponses(string? statusJson, string? summaryJson, AppSettings settings)
@@ -314,30 +273,39 @@ public sealed partial class AntigravityQuotaProvider : IQuotaProvider
 
     private static IReadOnlyList<QuotaItem> Filter(IEnumerable<QuotaItem> items, AppSettings settings)
     {
-        return items.Where(item => IsVisible(item.Id, settings))
-            .Select(item => item.AssociatedModels == null ? item : item with
+        var visible = new List<QuotaItem>();
+        foreach (var item in items.Where(item => IsVisible(item.Id, settings)))
+        {
+            bool thirdParty = IsFamilyItem(item.Id, ThirdParty);
+            if (item.AssociatedModels is not { Length: > 0 })
             {
-                AssociatedModels = item.AssociatedModels.Where(name =>
-                    (name != Argon.Name || settings.ShowAntigravityArgon) &&
-                    (name != Carbon.Name || settings.ShowAntigravityCarbon)).ToArray()
-            })
-            .OrderBy(item => item.SortOrder).ThenBy(item => item.Id, StringComparer.Ordinal).ToArray();
+                if (!thirdParty || settings.ShowAntigravityClaudeOpus || settings.ShowAntigravityClaudeSonnet ||
+                    settings.ShowAntigravityGptOss)
+                    visible.Add(item);
+                continue;
+            }
+
+            var names = item.AssociatedModels.Where(name =>
+                IdentifyModel(null, name) is not { } model || IsVisible(model.Id, settings)).ToArray();
+            if (!thirdParty || names.Length > 0)
+                visible.Add(item with { AssociatedModels = names });
+        }
+        return visible.OrderBy(item => item.SortOrder).ThenBy(item => item.Id, StringComparer.Ordinal).ToArray();
     }
 
     private static bool IsVisible(string id, AppSettings settings)
     {
         if (id == SharedWeeklyId) return settings.ShowAntigravityGeminiWeekly;
-        if (id == SharedSessionId) return settings.ShowAntigravityFlash;
-        if (IsFamilyItem(id, Flash) || IsFamilyItem(id, Hydrogen))
-            return settings.ShowAntigravityFlash || settings.ShowAntigravityGeminiWeekly;
-        if (IsFamilyItem(id, Argon)) return settings.ShowAntigravityArgon;
+        if (id == SharedSessionId) return settings.ShowAntigravityGeminiSession;
         if (IsFamilyItem(id, Carbon)) return settings.ShowAntigravityCarbon;
+        if (id.StartsWith("agy.gemini_", StringComparison.Ordinal))
+            return settings.ShowAntigravityGeminiSession || settings.ShowAntigravityGeminiWeekly;
         if (IsFamilyItem(id, Opus)) return settings.ShowAntigravityClaudeOpus;
         if (IsFamilyItem(id, Sonnet)) return settings.ShowAntigravityClaudeSonnet;
         if (IsFamilyItem(id, Gpt)) return settings.ShowAntigravityGptOss;
-        return false;
+        return IsFamilyItem(id, ThirdParty) || id.StartsWith("agy.orchestrator_", StringComparison.Ordinal) ||
+            id.StartsWith("agy.model.", StringComparison.Ordinal);
     }
-
 
     private static IEnumerable<LanguageServerEndpoint> DiscoverLanguageServerEndpoints()
     {

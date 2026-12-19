@@ -60,9 +60,32 @@ public sealed class SettingsViewModel : ObservableObject
 
     private readonly Action? _testNotificationAction;
 
-    public bool IsClaudeTokenExpired => ClaudeAuthService.IsTokenExpiredStatic(_settingsService.Current);
-    public string ClaudeTokenStatusText => IsClaudeTokenExpired ? "Token Expirado (Reautenticação necessária)" : "Token Ativo (Autenticado)";
-    public string ClaudeTokenStatusColorHex => IsClaudeTokenExpired ? "#EF4444" : "#10B981";
+    private string _loginStatus = "Consultando a CLI…";
+    private bool _manualLoginStarted;
+    private bool? _loggedIn;
+    public string ClaudeLoginStatusText => _loginStatus;
+    public string ClaudeLoginStatusColorHex => _loggedIn switch
+    {
+        true => "#10B981", false => "#EF4444", _ => "#94A3B8"
+    };
+
+    private void SetLoginStatus(string text, bool? loggedIn = null)
+    {
+        _loggedIn = loggedIn;
+        _loginStatus = text;
+        OnPropertyChanged(nameof(ClaudeLoginStatusText));
+        OnPropertyChanged(nameof(ClaudeLoginStatusColorHex));
+    }
+
+    private async Task CheckLoginAsync()
+    {
+        var status = await ClaudeAuthService.ReadStatusAsync(Draft, CancellationToken.None);
+        if (!_manualLoginStarted)
+            SetLoginStatus(status.LoggedIn switch
+            {
+                true => "Conectado", false => "Login necessário", _ => "CLI indisponível"
+            }, status.LoggedIn);
+    }
 
     public ICommand SaveCommand { get; }
     public ICommand ApplyCommand { get; }
@@ -72,7 +95,7 @@ public sealed class SettingsViewModel : ObservableObject
     public ICommand TestNotificationCommand { get; }
     public ICommand ReconnectClaudeCommand { get; }
 
-    public SettingsViewModel(SettingsService settingsService, Action closeWindowAction, Action? testNotificationAction = null)
+    public SettingsViewModel(SettingsService settingsService, Action closeWindowAction, Action? testNotificationAction = null, Action? refreshed = null)
     {
         _settingsService = settingsService;
         _closeWindowAction = closeWindowAction;
@@ -80,7 +103,19 @@ public sealed class SettingsViewModel : ObservableObject
         _draft = _settingsService.Current.Clone();
 
         TestNotificationCommand = new RelayCommand(() => _testNotificationAction?.Invoke());
-        ReconnectClaudeCommand = new RelayCommand(() => ClaudeAuthService.LaunchInteractiveLogin(Draft));
+        if (Draft.EnableClaudeCode) _ = CheckLoginAsync();
+        else SetLoginStatus("Monitoramento desativado");
+        ReconnectClaudeCommand = new RelayCommand(async () =>
+        {
+            _manualLoginStarted = true;
+            SetLoginStatus("Aguardando autorização no navegador…");
+            if (await ClaudeAuthService.ReconnectAsync(Draft))
+            {
+                SetLoginStatus("Conectado", true);
+                refreshed?.Invoke();
+            }
+            else SetLoginStatus("Falha no login. Verifique a CLI do Claude.", false);
+        });
         ApplyCommand = new RelayCommand(Apply);
         SaveCommand = new RelayCommand(() =>
         {

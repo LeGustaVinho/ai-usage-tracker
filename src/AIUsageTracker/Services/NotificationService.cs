@@ -72,12 +72,12 @@ public sealed class NotificationService
             settings.PlaySoundOnNotification);
     }
 
-    public void NotifyClaudeTokenExpired()
+    public void NotifyClaudeLoginRequired()
     {
         AppSettings settings = _settingsService.Current;
         TriggerNotification(
-            "Claude Code — Token Expirado",
-            "O token de acesso do Claude Code expirou. Clique em Reconectar no HUD para autenticar novamente.",
+            "Claude Code — Login necessário",
+            "O Claude Code está desconectado. Clique em Reconectar no HUD para autenticar novamente.",
             settings.PlaySoundOnNotification);
     }
 

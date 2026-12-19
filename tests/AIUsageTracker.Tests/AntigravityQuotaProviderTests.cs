@@ -13,14 +13,14 @@ public class AntigravityQuotaProviderTests
           "userStatus": {
             "cascadeModelConfigData": {
               "clientModelConfigs": [
-                { "label": "Gemini 3.8 Flash (Low)", "quotaInfo": { "remainingFraction": 0.80, "resetTime": "2026-10-18T15:00:00Z" } },
-                { "label": "Gemini 3.8 Flash (High)", "quotaInfo": { "remainingFraction": 0.75, "resetTime": "2026-10-18T15:00:00Z" } }
+                { "label": "Gemini 4 Neon (Low)", "quotaInfo": { "remainingFraction": 0.80, "resetTime": "2026-10-18T15:00:00Z" } },
+                { "label": "Gemini 4 Neon (High)", "quotaInfo": { "remainingFraction": 0.75, "resetTime": "2026-10-18T15:00:00Z" } }
               ]
             }
           }
         }
         """;
-    private const string FlashSummaryGroup = """
+    private const string SharedSummaryGroup = """
         { "displayName": "Gemini Models", "buckets": [
           { "bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.8 },
           { "bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.6 }
@@ -36,34 +36,30 @@ public class AntigravityQuotaProviderTests
         { "userStatus": {
           "email": "pro@example.invalid", "userTier": { "id": "g1-pro-tier", "name": "Google AI Pro" },
           "cascadeModelConfigData": { "clientModelConfigs": [
-            { "modelId": "gemini-3.8-flash-high", "label": "Gemini 3.8 Flash (High)", "quotaInfo": {
+            { "modelId": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)", "quotaInfo": {
               "remainingFraction": 0.02, "resetTime": "2026-11-13T23:49:53Z" } },
             { "modelId": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)", "quotaInfo": {
               "remainingFraction": 0.02, "resetTime": "2026-11-13T23:49:53Z" } },
             { "modelId": "gemini-4-hydrogen-xhigh", "label": "Gemini 4 Hydrogen (XHigh)", "quotaInfo": {
               "remainingFraction": 0.02, "resetTime": "2026-11-13T23:49:53Z" } },
-            { "modelId": "gemini-4-argon-high", "label": "Gemini 4 Argon (High)", "quotaInfo": {
-              "remainingFraction": 0.07, "resetTime": "2026-11-14T00:23:18Z" } },
-            { "modelId": "gemini-pro-orchestrator-g1-pro", "label": "Orchestrator (Argon)", "quotaInfo": {
-              "remainingFraction": 0.07, "resetTime": "2026-11-14T00:23:18Z" } },
-            { "modelId": "gemini-4-carbon-disabled", "label": "Gemini 4 Carbon", "disabled": true }
+            { "modelId": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (Medium)", "quotaInfo": {
+              "remainingFraction": 0.02, "resetTime": "2026-11-13T23:49:53Z" } }
           ] }
         } }
         """;
     private const string ProCli = """
         { "status": "SUCCESS", "num_turns": 0, "command": { "name": "usage", "data": { "groups": [
-          { "name": "Gemini Models", "description": "Models within this group: Gemini Flash, Gemini Pro",
+          { "name": "Gemini Models", "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)",
             "buckets": [
               { "id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.02, "reset_time": "2026-11-13T23:49:53Z" },
               { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.95, "reset_time": "2026-11-13T16:06:37Z" }
             ] },
-          { "name": "Gemini 4 Argon", "buckets": [
-            { "id": "gemini-argon-wtu-weekly", "window": "weekly",
-              "remaining_fraction": 0.07, "reset_time": "2026-11-14T00:23:18Z" }
+          { "name": "Claude and GPT models", "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5", "buckets": [
+            { "id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.9 }
           ] }
         ] } } }
         """;
-    private const string ProCatalog = """
+    private const string StaleProCatalog = """
         Fetching available models...
         gemini-3.8-flash-high	Gemini 3.8 Flash (High)
         gemini-4-hydrogen-low	Gemini 4 Hydrogen (Low)
@@ -73,59 +69,65 @@ public class AntigravityQuotaProviderTests
         """;
 
     [Fact]
-    public void ProLocalAndCliReadTheSameGroupsAndWindows()
+    public void ProLocalAndCliReadTheSameSharedModelsAndWindowsEvenWithStaleCatalog()
     {
         using var cli = JsonDocument.Parse(ProCli);
         string summary = cli.RootElement.GetProperty("command").GetProperty("data").GetRawText()
             .Replace("\"name\"", "\"displayName\"").Replace("\"id\"", "\"bucketId\"")
             .Replace("remaining_fraction", "remainingFraction").Replace("reset_time", "resetTime");
-        var settings = new AppSettings { GroupAntigravityEffortLevels = false };
+        var settings = new AppSettings { GroupAntigravityEffortLevels = false, ShowAntigravityGptOss = true };
         var local = AntigravityQuotaProvider.ParseQuotaResponses(ProStatus, summary, settings);
-        var fallback = AntigravityQuotaProvider.ParseCliQuotaResponse(ProCli, settings, ProCatalog);
+        var fallback = AntigravityQuotaProvider.ParseCliQuotaResponse(ProCli, settings, StaleProCatalog);
 
-        foreach (var id in new[] { "agy.gemini_weekly", "agy.gemini_session", "agy.gemini_argon" })
+        foreach (var id in new[] { "agy.gemini_weekly", "agy.gemini_session" })
         {
             var ide = Assert.Single(local, item => item.Id == id);
             var agy = Assert.Single(fallback, item => item.Id == id);
             Assert.Equal(agy.UsedPercent, ide.UsedPercent, 8);
             Assert.Equal(agy.ResetTime, ide.ResetTime);
             Assert.Equal(agy.WindowDuration, ide.WindowDuration);
+            string[] models = ["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen",
+                "Orchestrator (Neon)", "Orchestrator (Carbon)", "Orchestrator (Argon)"];
+            Assert.Equal(models, ide.AssociatedModels);
+            Assert.Equal(models, agy.AssociatedModels);
         }
+        Assert.Equal(3, local.Count);
+        Assert.Equal(3, fallback.Count);
         foreach (var items in new[] { local, fallback })
         {
-            var weekly = Assert.Single(items, item => item.Id == "agy.gemini_weekly");
-            Assert.Equal(new[] { "Gemini 3.8 Flash", "Gemini 4 Hydrogen" }, weekly.AssociatedModels);
-            var carbon = Assert.Single(items, item => item.Id == "agy.gemini_carbon.unavailable");
-            Assert.Equal("Indisponível nesta conta", carbon.UnavailableMessage);
+            var shared = Assert.Single(items, item => item.Id == "agy.3p");
+            Assert.Equal(new[] { "Claude Opus 5.5", "Claude Sonnet 5.5" }, shared.AssociatedModels);
+            Assert.Equal(10, shared.UsedPercent, 6);
         }
-        Assert.Equal(new[] { "Orchestrator (Argon)" }, Assert.Single(local, item => item.Id == "agy.gemini_argon").AssociatedModels);
+        Assert.DoesNotContain(fallback, item => item.Id == "agy.gpt_oss");
     }
 
     [Fact]
-    public void ExplicitSharedMembershipListsAllFourModelsAndHonorsVisibility()
+    public void ExplicitSharedMembershipIgnoresRetiredModelsAndHonorsVisibility()
     {
         const string summary = """
             { "groups": [{ "displayName": "Gemini Models",
-              "models": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"],
+              "models": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-4-neon"],
               "buckets": [{ "window": "weekly", "remainingFraction": 0.6 }] }] }
             """;
         var settings = new AppSettings();
         var weekly = Assert.Single(AntigravityQuotaProvider.ParseQuotaResponses(null, summary, settings));
-        Assert.Equal(new[] { "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Argon", "Gemini 4 Carbon" },
+        Assert.Equal(new[] { "Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen" },
             weekly.AssociatedModels);
-        settings.ShowAntigravityArgon = false;
         settings.ShowAntigravityCarbon = false;
         weekly = Assert.Single(AntigravityQuotaProvider.ParseQuotaResponses(null, summary, settings));
-        Assert.Equal(new[] { "Gemini 3.8 Flash", "Gemini 4 Hydrogen" }, weekly.AssociatedModels);
+        Assert.Equal(new[] { "Gemini 4 Neon", "Gemini 4 Hydrogen" }, weekly.AssociatedModels);
     }
 
     [Fact]
-    public void UltraCatalogAssociatesArgonAndRequiresMatchingReadingForCarbon()
+    public void SummaryWithoutModelNamesUsesCurrentAvailableModelsFromCatalog()
     {
         const string status = """
-            { "userStatus": { "userTier": { "name": "Google AI Ultra" },
+            { "userStatus": {
               "cascadeModelConfigData": { "clientModelConfigs": [
+                { "modelId": "gemini-4-neon-xhigh", "quotaInfo": { "remainingFraction": 0.75 } },
                 { "modelId": "gemini-4-argon-high", "quotaInfo": { "remainingFraction": 0.75 } },
+                { "modelId": "gemini-3.8-flash-high", "quotaInfo": { "remainingFraction": 0.75 } },
                 { "modelId": "gemini-4-carbon-high", "quotaInfo": {
                   "remainingFraction": 0.6, "resetTime": "2026-11-13T23:49:53Z" } }
               ] } } }
@@ -137,12 +139,10 @@ public class AntigravityQuotaProviderTests
             """;
         var settings = new AppSettings();
         var items = AntigravityQuotaProvider.ParseQuotaResponses(status, summary, settings);
-        Assert.Equal(new[] { "Gemini 4 Argon", "Gemini 4 Carbon" }, Assert.Single(items).AssociatedModels);
+        Assert.Equal(new[] { "Gemini 4 Neon", "Gemini 4 Carbon" }, Assert.Single(items).AssociatedModels);
 
-        items = AntigravityQuotaProvider.ParseQuotaResponses(
-            status.Replace("23:49:53Z", "23:50:00Z"), summary, settings);
-        Assert.Equal(new[] { "Gemini 4 Argon" }, items.Single(item => item.Id == "agy.gemini_weekly").AssociatedModels);
-        Assert.Equal("Cota não reportada", items.Single(item => item.Id == "agy.gemini_carbon.unavailable").UnavailableMessage);
+        items = AntigravityQuotaProvider.ParseQuotaResponses(status, null, settings);
+        Assert.Equal(new[] { "agy.gemini_neon.reported", "agy.gemini_carbon.reported" }, items.Select(item => item.Id));
     }
 
     [Theory]
@@ -178,7 +178,7 @@ public class AntigravityQuotaProviderTests
                 (_, args, _) =>
                 {
                     cliCalls.Add(args[0]);
-                    return Task.FromResult<string?>(!cliWorks ? null : args[0] == "models" ? ProCatalog : ProCli);
+                    return Task.FromResult<string?>(!cliWorks ? null : args[0] == "models" ? StaleProCatalog : ProCli);
                 });
 
             var settings = new AppSettings();
@@ -187,13 +187,13 @@ public class AntigravityQuotaProviderTests
             Assert.Contains(cli, item => item.Id == "agy.gemini_weekly" && !item.IsCached);
             Assert.DoesNotContain(cli, item => item.Id.Contains(".reported"));
             await provider.FetchQuotasAsync(settings);
-            Assert.Equal(new[] { "-p", "models" }, cliCalls);
+            Assert.Equal(new[] { "usage", "models" }, cliCalls);
             settings.CustomAgyCliPath = "alternate-agy.exe";
             await provider.FetchQuotasAsync(settings);
-            Assert.Equal(new[] { "-p", "models", "-p", "models" }, cliCalls);
+            Assert.Equal(new[] { "usage", "models", "usage", "models" }, cliCalls);
 
             string cliPath = settings.GetEffectiveAgyCliPath();
-            var previous = AntigravityQuotaProvider.ParseCliQuotaResponse(ProCli, settings, ProCatalog);
+            var previous = AntigravityQuotaProvider.ParseCliQuotaResponse(ProCli, settings, StaleProCatalog);
             var account = AntigravityQuotaParser.ReadLocal(ProStatus, null).Catalog.Account;
             AntigravityQuotaProvider.SaveLastKnownQuotas(previous, account, cliPath);
             var offline = Provider(false);
@@ -246,7 +246,10 @@ public class AntigravityQuotaProviderTests
         Assert.Equal(58, weekly.UsedPercent, 4);
         Assert.Equal(DateTimeOffset.Parse("2026-10-24T15:00:00Z"), weekly.ResetTime);
         Assert.True(weekly.IsAvailable);
-        Assert.Equal(2, result.Count);
+        var thirdParty = Assert.Single(result, x => x.Id == "agy.3p");
+        Assert.Equal(99, thirdParty.UsedPercent, 4);
+        Assert.Empty(thirdParty.AssociatedModels!);
+        Assert.Equal(3, result.Count);
     }
 
     [Fact]
@@ -329,12 +332,12 @@ public class AntigravityQuotaProviderTests
         var result = AntigravityQuotaProvider.ParseQuotaResponses(StatusJson, null, SharedSettings());
 
         Assert.Equal(2, result.Count);
-        Assert.All(result, flash =>
+        Assert.All(result, neon =>
         {
-            Assert.StartsWith("agy.gemini_flash.reported.", flash.Id);
-            Assert.Equal("Saldo informado pelo modelo", flash.Subtitle);
-            Assert.True(flash.IsAvailable);
-            Assert.Null(flash.WindowDuration);
+            Assert.StartsWith("agy.gemini_neon.reported.", neon.Id);
+            Assert.Equal("Saldo informado pelo modelo", neon.Subtitle);
+            Assert.True(neon.IsAvailable);
+            Assert.Null(neon.WindowDuration);
         });
     }
 
@@ -345,7 +348,7 @@ public class AntigravityQuotaProviderTests
         settings.ShowAntigravityGeminiWeekly = false;
         var result = AntigravityQuotaProvider.ParseQuotaResponses(StatusJson, null, settings);
 
-        Assert.All(result, item => Assert.StartsWith("agy.gemini_flash.reported", item.Id));
+        Assert.All(result, item => Assert.StartsWith("agy.gemini_neon.reported", item.Id));
         Assert.DoesNotContain(result, x => x.Id == "agy.gemini_weekly");
     }
 
@@ -354,7 +357,7 @@ public class AntigravityQuotaProviderTests
     {
         var result = AntigravityQuotaProvider.ParseQuotaResponses(StatusJson, "{not json", SharedSettings());
 
-        Assert.Contains(result, x => x.Id.StartsWith("agy.gemini_flash.reported.") && x.IsAvailable);
+        Assert.Contains(result, x => x.Id.StartsWith("agy.gemini_neon.reported.") && x.IsAvailable);
         Assert.DoesNotContain(result, x => x.Id == "agy.gemini_weekly");
     }
 
@@ -371,7 +374,7 @@ public class AntigravityQuotaProviderTests
                   "groups": [
                     {
                       "name": "Gemini Models",
-                      "description": "Models within this group: Gemini Flash, Gemini Pro",
+                      "description": "Models within this group: Gemini 4 Hydrogen",
                       "buckets": [
                         {
                           "id": "gemini-weekly",
@@ -409,37 +412,24 @@ public class AntigravityQuotaProviderTests
             }
             """;
 
-        var settings = new AppSettings
-        {
-            ShowAntigravityFlash = true,
-            ShowAntigravityGeminiWeekly = true,
-            ShowAntigravityArgon = true,
-            ShowAntigravityCarbon = false
-        };
+        const string catalog = "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)";
+        var items = AntigravityQuotaProvider.ParseCliQuotaResponse(cliJson, new AppSettings(), catalog);
+        Assert.Equal(2, items.Count);
+        Assert.All(items, item => Assert.Equal(new[] { "Gemini 4 Hydrogen" }, item.AssociatedModels));
 
-        var items = AntigravityQuotaProvider.ParseCliQuotaResponse(cliJson, settings);
-        Assert.Equal(3, items.Count);
+        var session = Assert.Single(items, x => x.Id == "agy.gemini_session");
+        Assert.Equal("Gemini (5h)", session.Title);
+        Assert.Equal(12, session.UsedPercent, 8);
+        Assert.Equal(DateTimeOffset.Parse("2026-10-18T15:33:14Z"), session.ResetTime);
+        Assert.Equal("Antigravity CLI (agy usage)", session.SourceDetail);
+        Assert.True(session.IsAvailable);
 
-        var flash5h = Assert.Single(items, x => x.Id == "agy.gemini_session");
-        Assert.Equal("Gemini (5h)", flash5h.Title);
-        Assert.InRange(flash5h.UsedPercent, 11.9, 12.1);
-        Assert.InRange(flash5h.RemainingPercent, 87.9, 88.1);
-        Assert.Equal("Antigravity CLI (agy /usage)", flash5h.SourceDetail);
-        Assert.True(flash5h.IsAvailable);
-
-        var flash7d = Assert.Single(items, x => x.Id == "agy.gemini_weekly");
-        Assert.Equal("Gemini (7d)", flash7d.Title);
-        Assert.InRange(flash7d.UsedPercent, 47.9, 48.1);
-        Assert.InRange(flash7d.RemainingPercent, 51.9, 52.1);
-        Assert.Equal("Antigravity CLI (agy /usage)", flash7d.SourceDetail);
-        Assert.True(flash7d.IsAvailable);
-
-        var argon = Assert.Single(items, x => x.Id == "agy.gemini_argon");
-        Assert.Equal("Gemini 4 Argon (7d)", argon.Title);
-        Assert.Equal(100.0, argon.UsedPercent);
-        Assert.Equal(0.0, argon.RemainingPercent);
-        Assert.Equal("Antigravity CLI (agy /usage)", argon.SourceDetail);
-        Assert.True(argon.IsAvailable);
+        var weekly = Assert.Single(items, x => x.Id == "agy.gemini_weekly");
+        Assert.Equal("Gemini (7d)", weekly.Title);
+        Assert.Equal(48, weekly.UsedPercent, 8);
+        Assert.Equal(DateTimeOffset.Parse("2026-10-24T03:24:10Z"), weekly.ResetTime);
+        Assert.Equal("Antigravity CLI (agy usage)", weekly.SourceDetail);
+        Assert.True(weekly.IsAvailable);
     }
 
     [Fact]
@@ -477,7 +467,7 @@ public class AntigravityQuotaProviderTests
     }
 
     [Fact]
-    public void CarbonSummaryWorksWithFlashWeeklyDisabledAndIncompleteStatus()
+    public void CarbonSummaryWorksWithSharedWeeklyDisabledAndIncompleteStatus()
     {
         const string summary = """
         { "groups": [{
@@ -485,7 +475,7 @@ public class AntigravityQuotaProviderTests
           "buckets": [{ "displayName": "Weekly Limit Remaining", "window": "weekly", "remainingFraction": 0 }]
         }] }
         """;
-        var settings = new AppSettings { ShowAntigravityGeminiWeekly = false, ShowAntigravityArgon = false };
+        var settings = new AppSettings { ShowAntigravityGeminiWeekly = false };
 
         var carbon = Assert.Single(AntigravityQuotaProvider.ParseQuotaResponses("{", summary, settings));
 
@@ -501,7 +491,7 @@ public class AntigravityQuotaProviderTests
     public void CarbonStatusAcceptsExplicitAndProtobufZeroWithoutInventingDuration(string quota)
     {
         string status = CarbonStatusJson($$"""{ "label": "Gemini 4 Carbon (High)", "quotaInfo": {{quota}} }""");
-        var settings = new AppSettings { ShowAntigravityArgon = false };
+        var settings = new AppSettings();
 
         var carbon = Assert.Single(AntigravityQuotaProvider.ParseQuotaResponses(status, null, settings));
 
@@ -520,7 +510,7 @@ public class AntigravityQuotaProviderTests
     [InlineData("""{ "label": "Gemini 4 Carbon", "quotaInfo": { "resetTime": "unknown" } }""")]
     public void InvalidOrDisabledCarbonStatusShowsOnlyTheUnavailableIndicator(string config)
     {
-        var settings = new AppSettings { ShowAntigravityArgon = false };
+        var settings = new AppSettings();
         var carbon = Assert.Single(AntigravityQuotaProvider.ParseQuotaResponses(CarbonStatusJson(config), null, settings));
         Assert.Equal("agy.gemini_carbon.unavailable", carbon.Id);
         Assert.False(carbon.IsAvailable);
@@ -532,15 +522,12 @@ public class AntigravityQuotaProviderTests
     }
 
     [Fact]
-    public void CarbonCliQuotaCoexistsWithArgonAndFlashAndHonorsVisibility()
+    public void DedicatedCarbonCliQuotaCoexistsWithSharedGeminiQuotaAndHonorsVisibility()
     {
         const string json = """
         { "command": { "data": { "groups": [
           { "name": "Gemini Models", "buckets": [
             { "id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.9 }
-          ] },
-          { "name": "Gemini 4 Argon", "buckets": [
-            { "id": "gemini-argon-wtu-weekly", "window": "weekly", "remaining_fraction": 0.8 }
           ] },
           { "name": "Gemini 4 Carbon", "buckets": [
             { "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0,
@@ -552,17 +539,16 @@ public class AntigravityQuotaProviderTests
         var settings = new AppSettings();
 
         var items = AntigravityQuotaProvider.ParseCliQuotaResponse(json, settings);
-        Assert.Equal(3, items.Count);
+        Assert.Equal(2, items.Count);
         var carbon = Assert.Single(items, item => item.Id == "agy.gemini_carbon");
         Assert.True(carbon.IsAvailable);
         Assert.Equal(100, carbon.UsedPercent);
         Assert.Equal(TimeSpan.FromDays(7), carbon.WindowDuration);
         Assert.Equal(new DateTimeOffset(2026, 11, 17, 9, 0, 0, TimeSpan.Zero), carbon.ResetTime);
-        Assert.Equal(20, Assert.Single(items, item => item.Id == "agy.gemini_argon").UsedPercent, 4);
         Assert.Equal(10, Assert.Single(items, item => item.Id == "agy.gemini_weekly").UsedPercent, 4);
 
         settings.ShowAntigravityCarbon = false;
-        Assert.Equal(2, AntigravityQuotaProvider.ParseCliQuotaResponse(json, settings).Count);
+        Assert.Single(AntigravityQuotaProvider.ParseCliQuotaResponse(json, settings));
         var fromStatus = AntigravityQuotaProvider.ParseQuotaResponses(CarbonStatusJson(
             """{ "label": "Gemini 4 Carbon (High)", "quotaInfo": { "remainingFraction": 0.75 } }"""), null, settings);
         Assert.DoesNotContain(fromStatus, item => item.Id.StartsWith("agy.gemini_carbon"));
@@ -582,11 +568,11 @@ public class AntigravityQuotaProviderTests
                 {
                     attempts.Add(endpoint);
                     return Task.FromResult<AntigravityQuotaProvider.QuotaResponses?>(endpoint == first
-                        ? new(StatusJson, null) : new(null, WrapSummary(FlashSummaryGroup, CarbonSummaryGroup)));
+                        ? new(StatusJson, null) : new(null, WrapSummary(SharedSummaryGroup, CarbonSummaryGroup)));
                 },
                 (_, _, _) => throw new InvalidOperationException("CLI should not run"));
 
-            var settings = new AppSettings { ShowAntigravityArgon = false };
+            var settings = new AppSettings();
             var items = await provider.FetchQuotasAsync(settings);
             Assert.Equal(new[] { first, second }, attempts);
             Assert.Equal(25, Assert.Single(items, item => item.Id == "agy.gemini_carbon").UsedPercent);
@@ -608,7 +594,7 @@ public class AntigravityQuotaProviderTests
             var provider = new AntigravityQuotaProvider(
                 () => [endpoint],
                 (_, _) => Task.FromResult<AntigravityQuotaProvider.QuotaResponses?>(
-                    online ? new(null, WrapSummary(FlashSummaryGroup, CarbonSummaryGroup)) : null));
+                    online ? new(null, WrapSummary(SharedSummaryGroup, CarbonSummaryGroup)) : null));
             var settings = new AppSettings { EnableAntigravityCliFallback = false };
             var initial = Assert.Single(await provider.FetchQuotasAsync(settings), item => item.Id == "agy.gemini_carbon");
             Assert.True(initial.IsAvailable);
@@ -634,7 +620,6 @@ public class AntigravityQuotaProviderTests
 
     private static AppSettings SharedSettings() => new()
     {
-        ShowAntigravityArgon = false,
         ShowAntigravityCarbon = false
     };
 
@@ -667,7 +652,7 @@ public class AntigravityQuotaProviderTests
 
         try
         {
-            var settings = new AppSettings { ShowAntigravityArgon = false };
+            var settings = new AppSettings();
             string status = CarbonStatusJson("""
                 { "label": "Gemini 4 Carbon", "quotaInfo": { "remainingFraction": 0.75, "resetTime": "2026-11-17T09:00:00Z" } }
                 """);
@@ -707,8 +692,10 @@ public class AntigravityQuotaProviderTests
         { "userStatus": { "cascadeModelConfigData": { "clientModelConfigs": [{{config}}] } } }
         """;
 
-    [Fact]
-    public void AntigravityQuotaProvider_SavesAndRestoresLastKnownQuotasWhenOffline()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void CacheKeepsSharedGeminiQuotaAndDropsRetiredModels(int version)
     {
         string tempCache = Path.Combine(Path.GetTempPath(), $"agy_quota_test_{Guid.NewGuid():N}.json");
         AntigravityQuotaProvider.CustomCacheFilePath = tempCache;
@@ -742,6 +729,7 @@ public class AntigravityQuotaProviderTests
                     UsedPercent = 45.0,
                     ResetTime = DateTimeOffset.UtcNow.AddDays(5),
                     Subtitle = "Cota semanal Gemini 3.8 Flash",
+                    AssociatedModels = ["Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Argon", "Orchestrator (Argon)"],
                     SourceDetail = "Antigravity RetrieveUserQuotaSummary",
                     IsAvailable = true,
                     SortOrder = 32
@@ -763,30 +751,18 @@ public class AntigravityQuotaProviderTests
             };
 
             File.WriteAllText(tempCache, JsonSerializer.Serialize(new AntigravityQuotaProvider.CachedQuotaRecord(
-                DateTimeOffset.Now, initialItems)));
+                DateTimeOffset.Now, initialItems) { Version = version }));
 
             // Clear in-memory cache to force disk load
             AntigravityQuotaProvider.ClearCache();
 
-            var restored = AntigravityQuotaProvider.GetLastKnownQuotas();
-            Assert.Equal(3, restored.Count);
-
-            var flash = Assert.Single(restored, x => x.Id == "agy.gemini_flash.reported");
-            Assert.True(flash.IsAvailable);
-            Assert.Null(flash.WindowDuration);
-            Assert.Equal(15.0, flash.UsedPercent);
-            Assert.Contains("Última cota conhecida", flash.Subtitle);
-
-            var weekly = Assert.Single(restored, x => x.Id == "agy.gemini_weekly");
+            var weekly = Assert.Single(AntigravityQuotaProvider.GetLastKnownQuotas());
+            Assert.Equal("agy.gemini_weekly", weekly.Id);
             Assert.Equal("Gemini (7d)", weekly.Title);
             Assert.True(weekly.IsAvailable);
             Assert.Equal(45.0, weekly.UsedPercent);
             Assert.Contains("Última cota conhecida", weekly.Subtitle);
-
-            var argon = Assert.Single(restored, x => x.Id == "agy.gemini_argon.reported");
-            Assert.True(argon.IsAvailable);
-            Assert.Equal(100.0, argon.UsedPercent);
-            Assert.Contains("Última cota conhecida", argon.Subtitle);
+            Assert.Equal(new[] { "Gemini 4 Hydrogen", "Orchestrator (Argon)" }, weekly.AssociatedModels);
         }
         finally
         {

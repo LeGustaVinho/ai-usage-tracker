@@ -65,7 +65,13 @@ public sealed class MainViewModel : ObservableObject
     public double WidgetWidth => _settingsService.Current.WidgetWidth;
     public bool ShowRemainingInsteadOfUsed => _settingsService.Current.ShowRemainingInsteadOfUsed;
     public string DisplayModeLabel => _settingsService.Current.ShowRemainingInsteadOfUsed ? "% RESTANTE" : "% USADA";
-    public bool IsClaudeTokenExpired => _claudeAuthService?.IsExpired ?? false;
+    public bool NeedsClaudeLogin => _settingsService.Current.EnableClaudeCode && _claudeAuthService?.NeedsLogin == true;
+    private string _claudeLoginHint = "Clique para reconectar pelo navegador";
+    public string ClaudeLoginHint
+    {
+        get => _claudeLoginHint;
+        private set => SetProperty(ref _claudeLoginHint, value);
+    }
 
     public ICommand RefreshCommand { get; }
     public ICommand ToggleDisplayModeCommand { get; }
@@ -94,16 +100,12 @@ public sealed class MainViewModel : ObservableObject
         ToggleClickThroughCommand = new RelayCommand(ToggleClickThrough);
         ToggleAlwaysOnTopCommand = new RelayCommand(ToggleAlwaysOnTop);
         OpenSettingsCommand = new RelayCommand(() => _openSettingsAction());
-        ReconnectClaudeCommand = new RelayCommand(() =>
+        ReconnectClaudeCommand = new RelayCommand(async () =>
         {
-            if (_claudeAuthService != null)
-            {
-                _claudeAuthService.TryAutoLogin(force: true);
-            }
-            else
-            {
-                ClaudeAuthService.LaunchInteractiveLogin(_settingsService.Current);
-            }
+            ClaudeLoginHint = "Aguardando autorização no navegador…";
+            bool connected = await ClaudeAuthService.ReconnectAsync(_settingsService.Current);
+            ClaudeLoginHint = connected ? "Clique para reconectar pelo navegador" : "Falha no login. Verifique a CLI do Claude.";
+            if (connected) _pollingService.RequestRefresh();
         });
 
         _pollingService.QuotasUpdated += OnQuotasUpdated;
@@ -112,11 +114,11 @@ public sealed class MainViewModel : ObservableObject
 
         if (_claudeAuthService != null)
         {
-            _claudeAuthService.TokenExpiredStateChanged += (_, _) =>
+            _claudeAuthService.LoginRequiredChanged += (_, _) =>
             {
                 Application.Current?.Dispatcher.InvokeAsync(() =>
                 {
-                    OnPropertyChanged(nameof(IsClaudeTokenExpired));
+                    OnPropertyChanged(nameof(NeedsClaudeLogin));
                 });
             };
         }
@@ -146,6 +148,7 @@ public sealed class MainViewModel : ObservableObject
     {
         Application.Current?.Dispatcher.InvokeAsync(() =>
         {
+            OnPropertyChanged(nameof(NeedsClaudeLogin));
             OnPropertyChanged(nameof(CompactMode));
             OnPropertyChanged(nameof(AlwaysOnTop));
             OnPropertyChanged(nameof(ClickThrough));
@@ -205,7 +208,7 @@ public sealed class MainViewModel : ObservableObject
         foreach (QuotaBarViewModel bar in bars.Take(4))
         {
             string val = bar.IsAvailable
-                ? string.Create(CultureInfo.InvariantCulture, $"{bar.UsedPercent:0}%")
+                ? string.Create(CultureInfo.InvariantCulture, $"{bar.DisplayPercentValue:0}%")
                 : "Off";
             sb.Append($"\n• {bar.Title}: {val}");
         }
