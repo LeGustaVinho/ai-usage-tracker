@@ -36,7 +36,7 @@ Thank you for considering contributing to **AI Usage Tracker**! We welcome bug f
 
 Run `dotnet test` on Windows. The environment smoke test can query enabled providers through the locally installed tools. For deterministic parser tests, use synthetic CLI events and fixed timestamps. Cover missing usage, zero consumption, shared windows, and a change of account.
 
-For Claude Code, check that the CLI advertises the built-in `/usage` command before querying it. Keep authentication in the CLI, and use the structured `usage_report.rate_limits.limits` rows to identify shared and scoped windows. A catalog entry alone cannot establish a balance.
+For Claude Code, keep authentication in the CLI and request `get_usage` with `skip_behaviors: true`. Use `rate_limits.limits` for detailed rows and test individual windows and `model_scoped` when rows are absent. Only send the fallback `/usage` command if the CLI advertises it as built in. A catalog entry alone cannot establish a balance.
 
 Follow the [provider verification steps](README.md#-verifying-provider-readings) for a live check. Exclude account identifiers, local reports, credentials, and real session logs from patches and issue descriptions.
 

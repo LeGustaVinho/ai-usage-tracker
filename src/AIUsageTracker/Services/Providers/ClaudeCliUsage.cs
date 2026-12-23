@@ -21,33 +21,46 @@ internal sealed record ClaudeCliUsage(string LimitsJson, IReadOnlyDictionary<str
     internal static async Task<string?> RequestReportAsync(StreamReader reader, StreamWriter writer, CancellationToken token)
     {
         const string initialize = """{"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}""";
-        const string usage = """{"type":"user","message":{"role":"user","content":"/usage"}}""";
-        await writer.WriteLineAsync(initialize.AsMemory(), token);
-        await writer.FlushAsync(token);
-        string? catalog = null;
-        while (await reader.ReadLineAsync(token) is { } line)
+        // /usage scans a week of transcripts for activity statistics. We only need plan limits.
+        const string getUsage = """{"type":"control_request","request_id":"quota","request":{"subtype":"get_usage","skip_behaviors":true}}""";
+        const string legacyUsage = """{"type":"user","message":{"role":"user","content":"/usage"}}""";
+        var catalog = await RequestAsync(initialize, "catalog");
+        if (Text(catalog.Response, "subtype") != "success")
         {
-            try
-            {
-                using var doc = JsonDocument.Parse(line);
-                var response = Property(doc.RootElement, "response");
-                if (Text(doc.RootElement, "type") != "control_response" || Text(response, "request_id") != "catalog") continue;
-                var commands = Property(Property(response, "response"), "commands");
-                // Do not risk treating an unknown slash command as an inference prompt.
-                if (Text(response, "subtype") == "success" && commands.ValueKind == JsonValueKind.Array &&
-                    commands.EnumerateArray().Any(command => Text(command, "name") == "usage" &&
-                        Property(command, "builtin").ValueKind == JsonValueKind.True))
-                {
-                    catalog = line;
-                    await writer.WriteLineAsync(usage.AsMemory(), token);
-                }
-                break;
-            }
-            catch (JsonException) { }
+            writer.Close();
+            return null;
         }
+
+        var quota = await RequestAsync(getUsage, "quota");
+        bool success = Text(quota.Response, "subtype") == "success";
+        var commands = Property(Property(catalog.Response, "response"), "commands");
+        // Only fall back to a slash command when the CLI explicitly advertises it as built in.
+        bool fallback = Text(quota.Response, "subtype") == "error" && commands.ValueKind == JsonValueKind.Array &&
+            commands.EnumerateArray().Any(command => Text(command, "name") == "usage" &&
+                Property(command, "builtin").ValueKind == JsonValueKind.True);
+        if (fallback) await writer.WriteLineAsync(legacyUsage.AsMemory(), token);
         writer.Close();
         var events = await reader.ReadToEndAsync(token);
-        return catalog == null ? null : catalog + "\n" + events;
+        if (success) return catalog.Line + "\n" + quota.Line + "\n" + events;
+        return fallback ? catalog.Line + "\n" + events : null;
+
+        async Task<(string? Line, JsonElement Response)> RequestAsync(string request, string id)
+        {
+            await writer.WriteLineAsync(request.AsMemory(), token);
+            await writer.FlushAsync(token);
+            while (await reader.ReadLineAsync(token) is { } line)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var response = Property(doc.RootElement, "response");
+                    if (Text(doc.RootElement, "type") == "control_response" && Text(response, "request_id") == id)
+                        return (line, response.Clone());
+                }
+                catch (JsonException) { }
+            }
+            return default;
+        }
     }
 
     internal static ClaudeCliUsage? Parse(string? output)
@@ -63,10 +76,25 @@ internal sealed record ClaudeCliUsage(string LimitsJson, IReadOnlyDictionary<str
                 if (Text(root, "type") == "result" && (Property(root, "is_error").ValueKind == JsonValueKind.True ||
                     Property(root, "num_turns") is { ValueKind: JsonValueKind.Number } turns &&
                     (!turns.TryGetInt32(out int count) || count != 0))) return null;
-                if (Text(root, "type") != "assistant") continue;
-                var rates = Property(Property(root, "usage_report"), "rate_limits");
-                if (Property(rates, "limits").ValueKind == JsonValueKind.Array)
+                var response = Property(root, "response");
+                if (Text(root, "type") == "control_response" && Text(response, "request_id") == "quota")
+                {
+                    var data = Property(response, "response");
+                    if (Text(response, "subtype") != "success" ||
+                        Property(data, "rate_limits_available").ValueKind == JsonValueKind.False) return null;
+                    var rates = Property(data, "rate_limits");
+                    if (Property(rates, "limits").ValueKind != JsonValueKind.Array &&
+                        Property(rates, "five_hour").ValueKind != JsonValueKind.Object &&
+                        Property(rates, "seven_day").ValueKind != JsonValueKind.Object &&
+                        Property(rates, "model_scoped").ValueKind != JsonValueKind.Array) return null;
                     limits = rates.GetRawText();
+                }
+                else if (limits == null && Text(root, "type") == "assistant")
+                {
+                    var rates = Property(Property(root, "usage_report"), "rate_limits");
+                    if (Property(rates, "limits").ValueKind == JsonValueKind.Array)
+                        limits = rates.GetRawText();
+                }
             }
             catch (JsonException) { }
         }

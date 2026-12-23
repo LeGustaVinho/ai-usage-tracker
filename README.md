@@ -41,8 +41,8 @@ Modern AI-assisted development tools like **OpenAI Codex / ChatGPT**, **Anthropi
   - Precise reset countdown timers (`↻ 6d 14h`).
   - Reads the configured model and visible model names from the CLI's `config.toml` and `models_cache.json` under `CODEX_HOME` (default `~/.codex`). Both quota windows can fall back to recent JSONL events.
 - **Anthropic Claude Code**:
-  - Checks `claude auth status --json` and requests the built-in `/usage` command through Claude Code's stream-JSON interface. The CLI manages authentication and renewal. Click **Reconectar** to start `claude auth login` if the CLI reports a signed-out account.
-  - Reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for plan limits and resets. Each `weekly_scoped` model quota, including Fable, uses its own percentage. Versions sharing one reported meter stay together. A weekly-only plan omits the 5-hour card.
+  - Checks `claude auth status --json` and uses the `get_usage` control request with `skip_behaviors: true` to retrieve limits without scanning a week of local transcripts. The CLI manages authentication and renewal. Click **Reconectar** to start `claude auth login` if the CLI reports a signed-out account.
+  - Reads plan limits and resets from `rate_limits`. Each `weekly_scoped` model quota, including Fable, uses its own percentage. When detailed rows are missing, the tracker also understands `model_scoped` and individual windows. Versions sharing one reported meter stay together. A weekly-only plan omits the 5-hour card.
   - Uses the model catalog returned by the same CLI session. With session subtitles enabled, recent local Claude Code session events supply the last model and estimated cost.
   - On a temporary report failure, the tracker can show a marked in-memory reading for the same account for up to ten minutes, until its reset. Signing out or changing profiles clears it.
 - **Google Antigravity**:
@@ -135,7 +135,7 @@ flowchart TD
 
 The package targets Windows 10 (build 19041 or later) and Windows 11 on x64. It includes the .NET Desktop Runtime and runs directly from the extracted folder. Sign in to the provider tools you want to monitor with your existing accounts. The Antigravity fallback uses an authenticated `agy` CLI when available.
 
-Claude monitoring requires an authenticated `claude.exe` on `PATH` or in `~/.local/bin`. The tracker checks that the CLI advertises `/usage` as a built-in before sending it. The structured report is experimental and was verified with Claude Code 2.1.296. If a CLI version lacks the report or the plan omits a model limit, that reading is unavailable. The tracker never sends a model prompt to measure usage.
+Claude monitoring requires an authenticated `claude.exe` on `PATH` or in `~/.local/bin`. If the CLI rejects `get_usage`, the tracker falls back to the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) only when the CLI advertises `/usage` as a built-in. The integration was verified with Claude Code 2.1.296. If neither report supplies a model limit, that reading is unavailable. The tracker never sends a model prompt to measure usage.
 
 To update, exit from the tray and replace the files with the contents of the new ZIP. Keep the executable at the same path if you use **Start with Windows**. Settings are stored separately in `%APPDATA%\AIUsageTracker\settings.json`.
 

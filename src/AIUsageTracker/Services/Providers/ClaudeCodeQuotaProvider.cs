@@ -92,6 +92,19 @@ public sealed class ClaudeCodeQuotaProvider : IQuotaProvider
     private sealed record ModelWindow(string Key, string Name, double Used, DateTimeOffset? Reset, string? Scope = null)
     {
         public string Family => Key.Split('-')[0];
+
+        public static ModelWindow? FromModel(JsonElement model, double used, DateTimeOffset? reset, string? scope = null)
+        {
+            string? id = ReadStringProperty(model, "id")?.Trim();
+            string? label = ReadStringProperty(model, "display_name")?.Trim();
+            if (string.IsNullOrWhiteSpace(label)) label = id;
+            if (string.IsNullOrWhiteSpace(label)) return null;
+            if (label.StartsWith("Claude ", StringComparison.OrdinalIgnoreCase)) label = label[7..];
+            string name = CliModelCatalog.ClaudeName(label);
+            string key = (string.IsNullOrWhiteSpace(id) ? name : id).ToLowerInvariant();
+            if (key.StartsWith("claude-", StringComparison.Ordinal)) key = key[7..];
+            return key.Length == 0 ? null : new(key.Replace(' ', '-'), name, used, reset, scope);
+        }
     }
 
     private static IEnumerable<ModelWindow> ReadModelWindows(JsonElement root)
@@ -104,22 +117,27 @@ public sealed class ClaudeCodeQuotaProvider : IQuotaProvider
                 !scope.TryGetProperty("model", out var model) ||
                 !TryReadWindowValues(limit, "percent", out var used, out var reset)) continue;
 
-            string? id = ReadStringProperty(model, "id")?.Trim();
-            string? label = ReadStringProperty(model, "display_name")?.Trim();
-            if (string.IsNullOrWhiteSpace(label)) label = id;
-            if (string.IsNullOrWhiteSpace(label)) continue;
-            if (label.StartsWith("Claude ", StringComparison.OrdinalIgnoreCase)) label = label[7..];
-            string name = CliModelCatalog.ClaudeName(label);
-            string key = (string.IsNullOrWhiteSpace(id) ? name : id).ToLowerInvariant();
-            if (key.StartsWith("claude-", StringComparison.Ordinal)) key = key[7..];
-            key = key.Replace(' ', '-');
-            if (key.Length == 0) continue;
-            var entry = new ModelWindow(key, name, used, reset, ReadStringProperty(limit, "scope_key"));
+            var entry = ModelWindow.FromModel(model, used, reset, ReadStringProperty(limit, "scope_key"));
+            if (entry == null) continue;
             scopedFamilies.Add(entry.Family);
             yield return entry;
         }
 
         if (root.ValueKind != JsonValueKind.Object) yield break;
+        // get_usage can return model buckets even when the server omits the detailed rows.
+        if (root.TryGetProperty("model_scoped", out var buckets) && buckets.ValueKind == JsonValueKind.Array)
+        {
+            var detailedFamilies = new HashSet<string>(scopedFamilies);
+            foreach (var bucket in buckets.EnumerateArray())
+            {
+                if (!TryReadWindowValues(bucket, "utilization", out var used, out var reset)) continue;
+                var window = ModelWindow.FromModel(bucket, used, reset);
+                if (window == null || detailedFamilies.Contains(window.Family)) continue;
+                scopedFamilies.Add(window.Family);
+                yield return window;
+            }
+        }
+
         foreach (string key in new[] { "opus", "sonnet", "fable" })
         {
             if (!scopedFamilies.Contains(key) && root.TryGetProperty("seven_day_" + key, out var window) &&

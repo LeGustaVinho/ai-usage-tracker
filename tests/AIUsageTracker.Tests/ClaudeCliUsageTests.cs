@@ -17,20 +17,73 @@ public class ClaudeCliUsageTests
         """;
     private static readonly AppSettings Settings = new() { ShowClaudeSessionCostSubtitle = false };
 
+    private const string WeeklyResponse = """
+        {"type":"control_response","response":{"request_id":"quota","subtype":"success","response":{"rate_limits_available":true,"rate_limits":{"five_hour":null,"seven_day":{"utilization":42,"resets_at":"2030-12-20T17:00:00Z"},"limits":null,"model_scoped":[{"display_name":"Fable","utilization":0,"resets_at":"2030-12-20T17:00:00Z"}]},"behaviors":null}}}
+        """;
+
+    [Fact]
+    public async Task RequestsLimitsWithoutScanningTranscriptsAndOmitsMissingSession()
+    {
+        var (requests, usage) = await ExchangeAsync(Catalog + "\n" + WeeklyResponse);
+        Assert.Contains("\"subtype\":\"get_usage\"", requests);
+        Assert.Contains("\"skip_behaviors\":true", requests);
+        Assert.DoesNotContain("\"type\":\"user\"", requests);
+        Assert.NotNull(usage);
+        Assert.Equal("Fable 5.1", usage.Models["fable"]);
+        var provider = new ClaudeCodeQuotaProvider((_, _) => Task.FromResult(new ClaudeAuthService.Status(true, "same")),
+            (_, _) => Task.FromResult<ClaudeCliUsage?>(usage));
+        var items = await provider.FetchQuotasAsync(Settings);
+        Assert.DoesNotContain(items, item => item.Id == "claude.session");
+        Assert.Equal(42, Assert.Single(items, item => item.Id == "claude.weekly").UsedPercent);
+        var fable = Assert.Single(items, item => item.Id == "claude.fable");
+        Assert.True(fable.IsAvailable);
+        Assert.Equal(0, fable.UsedPercent);
+        Assert.Equal(DateTimeOffset.Parse("2030-12-20T17:00:00Z"), fable.ResetTime);
+    }
+
+    [Fact]
+    public void DetailedRowsTakePrecedenceOverDuplicateModelBuckets()
+    {
+        var payload = WeeklyResponse.Replace("\"limits\":null",
+            """
+            "limits":[{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable"}},"percent":17}]
+            """);
+        var usage = ClaudeCliUsage.Parse(payload);
+        Assert.NotNull(usage);
+        var items = ClaudeCodeQuotaProvider.SynthesizeQuotas(Settings, usage.LimitsJson);
+        Assert.Equal(2, items.Count);
+        Assert.Equal(17, Assert.Single(items, item => item.Id == "claude.fable").UsedPercent);
+    }
+
+    [Fact]
+    public void RejectsUnrelatedFailedOrUnavailableControlResponses()
+    {
+        Assert.Null(ClaudeCliUsage.Parse(WeeklyResponse.Replace("quota", "unrelated")));
+        Assert.Null(ClaudeCliUsage.Parse(WeeklyResponse.Replace("success", "error")));
+        Assert.Null(ClaudeCliUsage.Parse(WeeklyResponse.Replace("true", "false")));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task SendsOnlyTheBuiltinUsageCommand(bool builtin)
+    public async Task FallsBackOnlyToTheBuiltinUsageCommand(bool builtin)
     {
-        string response = (builtin ? Catalog : Catalog.Replace("true", "false")) + "\n" + Report;
+        const string unsupported = """{"type":"control_response","response":{"request_id":"quota","subtype":"error","error":"Unknown request"}}""";
+        string response = (builtin ? Catalog : Catalog.Replace("true", "false")) + "\n" + unsupported + "\n" + Report;
+        var (requests, usage) = await ExchangeAsync(response);
+        Assert.Contains("initialize", requests);
+        Assert.Equal(builtin, requests.Contains("\"/usage\""));
+        Assert.Equal(builtin, usage != null);
+    }
+
+    private static async Task<(string Requests, ClaudeCliUsage? Usage)> ExchangeAsync(string response)
+    {
         using var reader = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(response)));
         using var written = new MemoryStream();
         var writer = new StreamWriter(written, new UTF8Encoding(false), leaveOpen: true);
         var output = await ClaudeCliUsage.RequestReportAsync(reader, writer, CancellationToken.None);
         string requests = Encoding.UTF8.GetString(written.ToArray());
-        Assert.Contains("initialize", requests);
-        Assert.Equal(builtin, requests.Contains("\"/usage\""));
-        Assert.Equal(builtin, ClaudeCliUsage.Parse(output) != null);
+        return (requests, ClaudeCliUsage.Parse(output));
     }
 
     [Theory]
